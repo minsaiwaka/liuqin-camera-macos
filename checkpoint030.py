@@ -39,8 +39,8 @@ def configure():
         size = reader.size if reader is not None else image_size(image)
         print(name, size, 'UDIF' if reader is not None else 'disk', flush=True)''')
     replace(pre,'for block in disk_blocks(image, size):', 'for block in (reader.blocks() if reader is not None else disk_blocks(image, size)):')
-    replace(pre,'    cmd_defconfig(Context(config_args))', '''    stage = os.environ['LIUQIN_STAGE']
-    assert stage in ('deps','OS','SystemOS','App')
+    replace(pre,'    cmd_defconfig(Context(config_args))', '''    stage = os.environ.get('LIUQIN_STAGE', 'pack' if os.environ.get('LIUQIN_PHASE') == 'kernel' else '')
+    assert stage in ('deps','OS','SystemOS','App','pack')
     if stage == 'deps':
         cmd_defconfig(Context(config_args))''')
     replace(pre,"    prepare(ctx, ['kernel'])", '''    if stage == 'deps':
@@ -50,6 +50,9 @@ def configure():
     replace(pre,"    policies = ctx.work / 'policies'", '''    if stage == 'deps':
         return
     policies = ctx.work / 'policies' '''.rstrip())
+    replace(pre,'    if complete:', """    if stage == 'pack' and not complete:
+        raise SystemExit('Incomplete root policy set at kernel handoff')
+    if complete:""")
     replace(pre,"        image = source.disk_image(window['component'])", '''        if name != stage:
             continue
         print('Expanding', name, flush=True)
