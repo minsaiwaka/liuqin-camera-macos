@@ -19,6 +19,7 @@ class CameraUnit final {
     bool begin();
 public:
     CameraUnit(CameraReservation,CameraIdentity,unsigned verified);
+    CameraUnit(CameraReservation r,unsigned verified):CameraUnit(r,CameraIdentity::platform(),verified){}
     CameraUnit(const CameraUnit&)=delete;
     CameraUnit& operator=(const CameraUnit&)=delete;
     ~CameraUnit(){stop();}

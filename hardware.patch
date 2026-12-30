@@ -22,7 +22,7 @@
      thread_t thread = nullptr;
 --- a/scripts/build-liuqin-gop-display-27.py
 +++ b/scripts/build-liuqin-gop-display-27.py
-@@ -875,6 +875,37 @@
+@@ -875,6 +875,41 @@
  (USB_OUT / 'OriginalUsbXhciABI.h').write_text(xhci_header)
  usb_flags = ('-I', str(USB_OUT), '-I', str(USB), '-I', str(KITS))
  compile_cpp(USB / 'QcomDwc3.cpp', USB_OUT / 'QcomDwc3.o', usb_flags)
@@ -48,19 +48,23 @@
 +    probe_flags = ('-I', str(cam), '-I', str(KITS))
 +    if os.environ.get('LIUQIN_CAMERA_CONTROL_OWNER') == '1':
 +        probe_flags += ('-DLIUQIN_CAMERA_CONTROL_OWNER=1',)
++    if os.environ.get('LIUQIN_CAMERA_POWER_OWNER') == '1':
++        if os.environ.get('LIUQIN_CAMERA_CONTROL_OWNER') != '1':
++            raise ValueError('Camera power requires the exclusive control owner')
++        probe_flags += ('-DLIUQIN_CAMERA_POWER_OWNER=1',)
 +    for name in (('CameraProbe',) if os.environ.get('LIUQIN_CAMERA_LINK') == '1' else ('Board', 'Sensor', 'Sm8475', 'CameraProbe')):
 +        src = cam / (name + '.cpp')
 +        obj = board_dir / ('Camera_' + name + '.o')
 +        compile_cpp(src, obj, probe_flags)
 +        input_objects.append(obj)
 +        camera_sources.append(src)
-+    camera_sources.extend([cam / n for n in ('Board.h','Capture.h','Sensor.h','SensorModes.inc','Sm8475.h','CameraHardware.h','CameraGcc.h')])
++    camera_sources.extend([cam / n for n in ('Board.h','Capture.h','Sensor.h','SensorModes.inc','Sm8475.h','CameraHardware.h','CameraGcc.h','CameraPower.h')])
 +    camera_sources.extend([KITS / n for n in ('LiuqinCamera.h','LiuqinCameraStream.h')])
 +    usb_flags += ('-DLIUQIN_CAMERA_PROBE=1',)
  compile_cpp(KITS / 'UsbProbe.cpp', USB_OUT / 'UsbProbe.o', usb_flags)
  # usb=4: the kernel's messages on a serial port of the cable, over the polled controller core of QcomXnuUsbDebug.
  USB_LOG = DEVICE / 'drivers/QcomXnuUsbDebug'
-@@ -1160,6 +1191,7 @@
+@@ -1160,6 +1195,7 @@
      KITS / 'BootDiagExport.c',
      KITS / 'AppleARMBacklight.cpp',
      KITS / 'UsbProbe.cpp',

@@ -51,7 +51,13 @@ def build_camera_archive(cam, kits, smmu, out, llvm, compile_cpp, compile_c, *, 
                 raise ValueError('Unexpected startup constructor in ' + name)
             objects.append(obj)
         sig = folder / 'CameraSignature.o'
-        compile_c(cam / 'CameraSignature.c', sig, 'bsd/DEVELOPMENT/kern_exec.o.json', flags)
+        sig_flags = flags
+        pin = os.environ.get('LIUQIN_CAMERA_SERVICE_CDHASH')
+        if pin is not None:
+            if not re.fullmatch(r'[0-9a-f]{40}', pin) or not int(pin, 16):
+                raise ValueError("Invalid OS camera component CDHash")
+            sig_flags += ('-DLIUQIN_CAMERA_SERVICE_PIN=' + ','.join(map(str, bytes.fromhex(pin))),)
+        compile_c(cam / 'CameraSignature.c', sig, 'bsd/DEVELOPMENT/kern_exec.o.json', sig_flags)
         objects.append(sig)
         for name in ('ArmSmmu4K', 'ArmSmmu4KContext', 'ArmSmmu4KProgram', 'ArmSmmu4KStreams'):
             obj = folder / (name + '.o')

@@ -17,6 +17,9 @@ struct CameraReservation {
     bool (*online)(void *); // power, votes, SID ownership, both fault IRQs
     bool (*drained)(void *);
     void (*quarantine)(void *); // pinned through reset, never reuse buffers
+    // Additional explicit delegation for a cold board. A DMA lease alone
+    // does not grant ownership of any camera power domain or GCC branch.
+    bool ownsColdPower=false;
 };
 class CameraBus final {
     const CameraReservation region;

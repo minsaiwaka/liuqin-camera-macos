@@ -7,6 +7,8 @@ namespace liuqin_camera {
 struct CameraIdentity {
     const char *team;
     const char *group;
+    bool systemService=false;
+    static CameraIdentity platform(){return {nullptr,nullptr,true};}
     bool configured()const;
     bool accepts(task_t)const;
     CameraAccess access(unsigned verifiedRoutes) &;

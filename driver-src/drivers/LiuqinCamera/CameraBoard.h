@@ -2,6 +2,7 @@
 #pragma once
 #include "CameraHardware.h"
 #include "CameraGcc.h"
+#include "CameraPower.h"
 #include "CameraIdentity.h"
 #include "CameraIommu.h"
 #include "FrameTrial.h"
@@ -14,6 +15,8 @@ class CameraBoard final {
     hardware::Device<unsigned(Window::Count)> device;
     CameraGcc control;
     const ControlAccess access;
+    CameraPower power;
+    const PowerTarget target;
     CameraIdentity identity;
     CameraIommu iommu;
     CameraProvider provider;
@@ -25,7 +28,7 @@ public:
     // verifiedRoutes is board validation data, never supplied by a client.
     // Zero creates a trial-only instance that cannot publish a service.
     CameraBoard(CameraAllocator,CameraIdentity,unsigned verifiedRoutes,
-                ControlAccess=ControlAccess::Observe);
+                ControlAccess=ControlAccess::Observe,PowerTarget=PowerTarget::Observe);
     CameraBoard(const CameraBoard&)=delete;
     CameraBoard& operator=(const CameraBoard&)=delete;
     ~CameraBoard(){shutdown();}

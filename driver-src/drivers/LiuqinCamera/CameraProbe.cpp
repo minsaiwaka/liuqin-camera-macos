@@ -5,6 +5,7 @@
 #include <pexpert/pexpert.h>
 #include "CameraHardware.h"
 #include "CameraGcc.h"
+#include "CameraPower.h"
 namespace {
 using namespace liuqin_camera;
 #if defined(LIUQIN_CAMERA_CONTROL_OWNER) && LIUQIN_CAMERA_CONTROL_OWNER == 1
@@ -12,7 +13,13 @@ constexpr bool boardDelegated=true;
 #else
 constexpr bool boardDelegated=false;
 #endif
+#if defined(LIUQIN_CAMERA_POWER_OWNER) && LIUQIN_CAMERA_POWER_OWNER == 1
+constexpr bool powerDelegated=boardDelegated;
+#else
+constexpr bool powerDelegated=false;
+#endif
 static void inspect(unsigned mode){
+    if(mode==4&&!powerDelegated)return;
     hardware::Device<4> d;
     for(unsigned i=0;i<4;i++)if(!d.mm[i].bind(ranges[i])){
         IOLog("[liuqin camera] map failed block=%u\n",i);return;
@@ -20,13 +27,26 @@ static void inspect(unsigned mode){
     const bool resources=d.resources();
     // lqcam=3 is for a dedicated liuqin probe build with exclusive use
     // of AHB and XO. Do not perform a write for modes 1 or 2 here.
-    const bool grant=boardDelegated&&mode==3&&resources&&sm8550_apps_smmu_lock&&sm8550_apps_smmu_unlock;
+    const bool grant=boardDelegated&&(mode==3||mode==4)&&resources&&sm8550_apps_smmu_lock&&sm8550_apps_smmu_unlock;
+    if(mode==4&&!grant)return;
     CameraGcc control(d.io());
     const auto result=control.begin(grant?ControlAccess::Exclusive:ControlAccess::Observe);
-    if(mode==3||result!=ControlResult::Ok)
+    if(mode>=3||result!=ControlResult::Ok)
         IOLog("[liuqin camera] control grant=%u result=%u mask=%u\n",
               unsigned(grant),unsigned(result),control.mask());
     if(result!=ControlResult::Ok)return;
+    CameraPower power(d.io());
+    if(mode==4){
+        auto status=power.begin(PowerTarget::Control);
+        IOLog("[liuqin camera] domain result=%u mask=%u\n",unsigned(status),power.mask());
+        if(status!=PowerStatus::Ok){
+            bool safe=power.finish(true);
+            IOLog("[liuqin camera] domain clean=%u remaining=%u\n",unsigned(safe),power.mask());
+            bool released=control.finish(safe);
+            IOLog("[liuqin camera] control clean=%u remaining=%u\n",unsigned(released),control.mask());
+            return;
+        }
+    }
     Sm8475 platform(d.io());
     const auto stage=platform.inspect();
     IOLog("[liuqin camera] stage=%u rails=%u mode=%u\n",unsigned(stage),unsigned(resources),mode);
@@ -61,8 +81,12 @@ static void inspect(unsigned mode){
             if(!clean)break;
         }
     }
+    if(mode==4){
+        clean=power.finish(clean);
+        IOLog("[liuqin camera] domain clean=%u remaining=%u\n",unsigned(clean),power.mask());
+    }
     const bool returned=control.finish(clean);
-    if(mode==3||!returned)
+    if(mode>=3||!returned)
         IOLog("[liuqin camera] control clean=%u remaining=%u\n",unsigned(returned),control.mask());
 }
 static void run(void *arg,wait_result_t){
@@ -73,7 +97,7 @@ static void run(void *arg,wait_result_t){
 }
 extern "C" void liuqin_camera_probe(void){
     unsigned mode=0;
-    if(!PE_parse_boot_argn("lqcam",&mode,sizeof mode)||mode<1||mode>3)return;
+    if(!PE_parse_boot_argn("lqcam",&mode,sizeof mode)||mode<1||mode>(powerDelegated?4u:3u))return;
     static unsigned once;
     if(__atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL))return;
     thread_t t=nullptr;

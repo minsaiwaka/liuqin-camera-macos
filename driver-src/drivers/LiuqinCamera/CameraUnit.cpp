@@ -9,7 +9,9 @@ constexpr Range appsWindow={0x15000000,0x100000};
 }
 CameraUnit::CameraUnit(CameraReservation r,CameraIdentity id,unsigned verified):
     res(r),identity(id),bus(r,io()),tested(verified),
-    board(bus.allocator(),id,verified,ControlAccess::Observe){}
+    board(bus.allocator(),id,verified,
+          r.ownsColdPower?ControlAccess::Exclusive:ControlAccess::Observe,
+          r.ownsColdPower?PowerTarget::Capture:PowerTarget::Observe){}
 ArmSmmu4KIo CameraUnit::io(){
     using M=hardware::Map;
     return {&apps,appsWindow.size,

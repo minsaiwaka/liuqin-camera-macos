@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "CameraBoard.h"
 namespace liuqin_camera {
-CameraBoard::CameraBoard(CameraAllocator allocator,CameraIdentity id,unsigned mask,ControlAccess grant):
-    control(device.io()),access(grant),identity(id),iommu(allocator,device.io()),
+CameraBoard::CameraBoard(CameraAllocator allocator,CameraIdentity id,unsigned mask,ControlAccess grant,PowerTarget t):
+    control(device.io()),access(grant),power(device.io()),target(t),identity(id),iommu(allocator,device.io()),
     provider(device.io(),iommu.domain(),identity.access(mask)),
     trial(device.io(),iommu.domain(),identity.access(0)),verified(mask){}
 
 bool CameraBoard::begin(unsigned mask){
     if(spent||closed||!mask||(mask&~3u)||!identity.configured())return false;
+    if(target!=PowerTarget::Observe&&(target!=PowerTarget::Capture||access!=ControlAccess::Exclusive))return false;
     spent=true;
     auto domain=iommu.domain();
     if((domain.available(domain.ctx)&mask)!=mask||
@@ -17,13 +18,12 @@ bool CameraBoard::begin(unsigned mask){
         if(i==unsigned(Window::Phy3)&&!(mask&2))continue;
         if(!device.mm[i].bind(ranges[i]))return false;
     }
-    // Only the control clocks can be delegated at this point. The data
-    // path stays gated until the allocator grants the receiver lease.
+    // Power ownership is independent of the actual receiver lease.
     const auto result=control.begin(access);
     if(result!=ControlResult::Ok){safe=result!=ControlResult::Unsafe;return false;}
     Sm8475 chip(device.io());
-    if(chip.inspect()==Stage::Ok&&device.resources())return true;
-    safe=control.finish(true);
+    if(device.resources()&&power.begin(target)==PowerStatus::Ok&&chip.inspect()==Stage::Ok)return true;
+    safe=control.finish(power.finish(true));
     return false;
 }
 TrialReport CameraBoard::testOne(TrialConsent consent,task_t owner,unsigned lens){
@@ -50,6 +50,7 @@ bool CameraBoard::shutdown(){
         closed=true;
         const bool drained=provider.withdraw();
         safe=safe&&drained&&trial.safe()&&!iommu.quarantined()&&!device.failed;
+        if(!power.finish(safe))safe=false;
         if(!control.finish(safe))safe=false;
     }
     return safe;
