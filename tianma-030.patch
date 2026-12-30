@@ -1,0 +1,308 @@
+diff --git a/board.toml b/board.toml
+index 544e467..62b89ed 100644
+--- a/board.toml
++++ b/board.toml
+@@ -122,6 +122,7 @@
+   "touch=4",
+   "touch-hid=1",
+   "touch-fw=0",
++  "liuqin-pen=1",
+   "buttons=1",
+   "backlight=1",
+   "cpufreq=4",
+diff --git a/package/BluetoothProbe.cpp b/package/BluetoothProbe.cpp
+index 2741da9..08326c5 100644
+--- a/package/BluetoothProbe.cpp
++++ b/package/BluetoothProbe.cpp
+@@ -497,7 +497,7 @@ void worker(void *,wait_result_t) {
+         if(bt.powered) {
+             pump(nullptr);bool active=qbt_transport_active();
+             if(active!=bt.service){qbt_set_service(bt.core,active);bt.service=active;closeAt=active?0:nowNs(nullptr)+500000000ULL;}
+-            qbt_set_wifi_coex(bt.core,__atomic_load_n(&bt.awdl_coex,__ATOMIC_ACQUIRE)!=0);
++            qbt_set_wifi_coex(bt.core,true);
+             uint8_t tx[2048];size_t room=qbt_transmit_capacity(bt.core);
+             if(room>sizeof(tx))room=sizeof(tx);
+             if(room){uint32_t n=qbt_transport_tx_take(tx,(uint32_t)room);if(n && qbt_transmit(bt.core,tx,n))e=-EIO;}
+diff --git a/package/LiuqinPen.h b/package/LiuqinPen.h
+new file mode 100644
+index 0000000..943b6e2
+--- /dev/null
++++ b/package/LiuqinPen.h
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// NT36532 on liuqin, after nvt_read strips the transfer prefix.
++// The 14-byte pen extension follows the 65-byte finger report.
++// Field offsets: psych2090707/liuqin-fedora v0.2.0-beta.1, NT36xxx;
++// the pen uses the same 1/10 pixel grid as the macOS touch path.
++#pragma once
++#include <stdint.h>
++#include <stddef.h>
++#ifndef __cplusplus
++#include <stdbool.h>
++#endif
++
++enum { LIUQIN_FINGER_BYTES = 65, LIUQIN_FRAME_BYTES = 79 };
++enum liuqin_pen_action { LiuqinFingers, LiuqinSuppress, LiuqinInk, LiuqinHold };
++struct liuqin_pen_sample {
++    uint16_t x, y, pressure, distance;
++    int8_t tiltX, tiltY;
++    uint8_t buttons;
++    bool valid;
++};
++struct liuqin_pen_state { bool near, down; unsigned missed; };
++
++static inline uint16_t liuqin_pen_word(const uint8_t *p) {
++    return (uint16_t)(((unsigned)p[0] << 8) | p[1]);
++}
++static inline struct liuqin_pen_sample liuqin_pen_decode(const uint8_t *data, size_t len) {
++    struct liuqin_pen_sample result = {0,0,0,0,0,0,0,false};
++    if (!data || len < LIUQIN_FRAME_BYTES) return result;
++    const uint8_t *p = data + LIUQIN_FINGER_BYTES;
++    if (p[0] == 0xff) { result.valid = true; return result; }
++    if (p[0] != 1) return result; // identity, diagnostic or incomplete
++    result.x = liuqin_pen_word(p + 1);
++    result.y = liuqin_pen_word(p + 3);
++    result.pressure = liuqin_pen_word(p + 5);
++    result.tiltX = (int8_t)p[7];
++    result.tiltY = (int8_t)p[8];
++    result.distance = liuqin_pen_word(p + 9);
++    result.buttons = p[11] & 3;
++    if (result.x > 18000 || result.y > 28800 || result.pressure == 0xffff) return result;
++    if (result.x == 18000) --result.x;
++    if (result.y == 28800) --result.y;
++    result.valid = true;
++    return result;
++}
++static inline enum liuqin_pen_action liuqin_pen_step(struct liuqin_pen_state *s, struct liuqin_pen_sample p) {
++    const bool wasNear = s->near;
++    if (!p.valid && wasNear && s->missed < 2) { ++s->missed; return LiuqinHold; }
++    s->missed = 0;
++    s->down = p.valid && p.pressure != 0;
++    s->near = s->down || (p.valid && p.distance != 0);
++    if (s->down) return LiuqinInk;
++    return (wasNear || s->near) ? LiuqinSuppress : LiuqinFingers;
++}
+diff --git a/package/TouchProbe.cpp b/package/TouchProbe.cpp
+index 70fcb95..8214e36 100644
+--- a/package/TouchProbe.cpp
++++ b/package/TouchProbe.cpp
+@@ -26,6 +26,7 @@ extern "C" {
+ #include "TouchBoard.h"
+ #include "TouchLid.h"
+ #include "TouchReload.h"
++#include "LiuqinPen.h"
+ #include "TouchTrace.h"
+ #include "SmmuBypass.h"
+ extern const uint8_t native_touch_firmware[] __attribute__((weak_import));
+@@ -944,7 +945,12 @@ static void touchThread(void *, wait_result_t) {
+         nanoseconds_to_absolutetime(50000000ull, &liftGuardTicks);   // 50 ms safety poll while fingers are down
+         // NT36532 hardware coordinate packet at event_buf: 65 bytes (10 fingers x 6 bytes + 5 trailer bytes).
+         // nvt_read() strips the SPI address+dummy bytes, so slot i sits at pkt[6*i] (offset 0, not 1).
+-        constexpr size_t kCoordPacketLen = 65;
++        constexpr size_t kCoordPacketLen = LIUQIN_FRAME_BYTES;
++        unsigned penOption = 0;
++        PE_parse_boot_argn("liuqin-pen", &penOption, sizeof penOption);
++        bool usePen = penOption == 1 && fwSelect == 1;
++        struct liuqin_pen_state penState = {};
++        unsigned readErrors = 0;
+         uint8_t pkt[kCoordPacketLen] = {};
+         struct touch_reload reload = {};
+         const auto firmwareAlive = [&]() {
+@@ -961,6 +967,9 @@ static void touchThread(void *, wait_result_t) {
+             const nvt_contact none[1] = {};
+             if (prevCount) publish(0, none);
+             native_touch_contacts = prevCount = 0;
++            penState = {};
++            readErrors = 0;
++            usePen = penOption == 1 && fwSelect == 1;
+             const bool lidOpen = why == TouchReloadLid;
+             const uint64_t from = touchTicks();
+             // Closing and opening the cover does not necessarily reset the TDDI. If its firmware is
+@@ -1045,7 +1054,7 @@ static void touchThread(void *, wait_result_t) {
+             if (irqArmed) {
+                 uint64_t waitDeadline = 0;
+                 if (reloadRetryPending) waitDeadline = reloadRetryAt;
+-                else if (prevCount > 0) waitDeadline = mach_absolute_time() + liftGuardTicks;
++                else if (prevCount > 0 || penState.near) waitDeadline = mach_absolute_time() + liftGuardTicks;
+                 if (waitDeadline) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, waitDeadline);
+                 else assert_wait((event_t)&gTouchIrqEvents, THREAD_UNINT);
+                 if (gTouchIrqEvents != seen) clear_wait(current_thread(), THREAD_AWAKENED);
+@@ -1072,11 +1081,19 @@ static void touchThread(void *, wait_result_t) {
+             if (high) ++s->irqSeen;
+             native_touch_loop_step = 4;
+             const uint64_t readAt = touchTicks();
+-            if (nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) {
++            if (nvt_read(&s->chip, s->chip.map->event_buf, pkt, usePen ? sizeof pkt : LIUQIN_FINGER_BYTES)) {
++                if (usePen && ++readErrors >= 3) {
++                    if (prevCount) { const nvt_contact none[1] = {}; publish(0, none); }
++                    native_touch_contacts = prevCount = 0;
++                    penState = {};
++                    usePen = false;
++                    IOLog("liuqin touch: pen read failed, using finger packets\n");
++                }
+                 fail(11, NVT_ERR_BUS);
+                 IOSleep(10);
+                 continue;
+             }
++            readErrors = 0;
+             touchCostAdd(7, readAt);
+             native_touch_cost[4] = native_touch_cost[4] + 1;
+             native_touch_loop_step = 5;
+@@ -1124,7 +1141,32 @@ static void touchThread(void *, wait_result_t) {
+                 out[n].weight = 100;
+                 ++n;
+             }
+-            if (const auto why = touch_reload_frame(&reload, pkt, n); why != TouchKeep) {
++            if (usePen) {
++                const liuqin_pen_sample sample = liuqin_pen_decode(pkt, sizeof pkt);
++                const bool wasDown = penState.down;
++                const bool wasNear = penState.near;
++                const auto action = liuqin_pen_step(&penState, sample);
++                // A pen and a finger can both use path 1. Lift before reusing it.
++                if (action == LiuqinInk && !wasDown && prevCount) {
++                    const nvt_contact none[1] = {};
++                    publish(0, none);
++                    native_touch_contacts = prevCount = 0;
++                }
++                if (action == LiuqinInk) {
++                    n = 1;
++                    out[0] = {};
++                    out[0].slot = 0;
++                    out[0].tracking_id = 1;
++                    out[0].x = sample.x; out[0].y = sample.y;
++                    out[0].area = 1;
++                    out[0].peak = out[0].weight = sample.pressure;
++                } else if (action == LiuqinHold && !reload.closed) {
++                    continue;
++                } else if (action == LiuqinSuppress || wasNear) {
++                    n = 0;
++                }
++            }
++            if (const auto why = touch_reload_frame(&reload, pkt, n || penState.near); why != TouchKeep) {
+                 ++s->bad;
+                 if (!loadAgain(why)) scheduleReloadRetry(why);
+                 else { reloadRetryPending = false; reloadRetryStage = 0; }
+diff --git a/scripts/build-mac.sh b/scripts/build-mac.sh
+index 2056e8e..b971d47 100755
+--- a/scripts/build-mac.sh
++++ b/scripts/build-mac.sh
+@@ -50,13 +50,23 @@ variant_device() {
+ }
+ 
+ tools() {
+-  [ "$(uname -m)" = arm64 ] || die "a Mac with Apple silicon is needed"
++  local host arch mamba
++  host=$(uname -m)
++  case "$host" in
++    arm64) arch=aarch64; mamba=osx-arm64 ;;
++    x86_64) arch=x86_64; mamba=osx-64 ;;
++    *) die "unsupported build host $host" ;;
++  esac
++  # Build tools run on the host. The device code, including Metal, remains arm64e.
++  mkdir -p "$T"
++  xcrun --sdk macosx clang -target arm64e-apple-macos26.0 -x c -c /dev/null -o "$T/check-arm.o" || die "missing arm64e compiler"
++  xcrun lipo -archs "$T/check-arm.o" | grep -qw arm64e || die "wrong compiler target"
+   [ -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform" ] || die "Xcode itself is needed, not only the command line tools; set DEVELOPER_DIR if it is not selected"
+   local D="$T/downloads" jobs=() failed=0 v n name
+   mkdir -p "$T/bin" "$D"; cd "$D"
+   export MAMBA_ROOT_PREFIX="$T/mamba" CONDA_PKGS_DIRS="$T/mamba/pkgs"
+   ( if [ ! -x "$T/bin/micromamba" ]; then
+-      curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-arm64/latest -o mm.tar.bz2
++      curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/$mamba/latest -o mm.tar.bz2
+       tar -xjf mm.tar.bz2 -C "$T" bin/micromamba
+     fi
+     create() { "$T/bin/micromamba" create -y -q --no-rc --no-env -p "$1" -c conda-forge --override-channels "${@:2}"; }
+@@ -66,7 +76,7 @@ tools() {
+     mkdir -p "$T/uefi-toolchain"; ln -sf "$T/uefi-llvm/bin/clang-23" "$T/uefi-toolchain/clang"
+     for n in llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do ln -sf "$T/uefi-llvm/bin/$n" "$T/uefi-toolchain/$n"; done ) & jobs+=($!)
+   ( if [ ! -x "$T/cargo/bin/rustup" ]; then
+-      v=https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init
++      v=https://static.rust-lang.org/rustup/dist/${arch}-apple-darwin/rustup-init
+       curl -fsSL --retry 3 $v -o rustup-init; curl -fsSL $v.sha256 -o rustup-init.sha256
+       [ "$(shasum -a 256 rustup-init | cut -d' ' -f1)" = "$(cut -d' ' -f1 rustup-init.sha256)" ]
+       chmod +x rustup-init; ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+@@ -78,7 +88,7 @@ tools() {
+     fi ) & jobs+=($!)
+   ( if [ ! -x "$T/bin/ipsw" ]; then
+       v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/blacktop/ipsw/releases/latest | sed 's#.*/v##')
+-      name="ipsw_${v}_macOS_arm64.tar.gz"
++      name="ipsw_${v}_macOS_${host}.tar.gz"
+       curl -fsSL --retry 3 "https://github.com/blacktop/ipsw/releases/download/v$v/$name" -o "$name"
+       curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v$v/checksums.txt" -o ipsw-checksums.txt
+       grep " $name\$" ipsw-checksums.txt | shasum -a 256 -c -
+@@ -190,8 +200,7 @@ package() {   # data seed, device number, kernel arguments
+     export LIUQIN_TURNIP_METAL="$PROJ/turnip-metal/work/TurnipMetal.bundle"; args+=(--kernel-arg gpu-turnip=1)
+   fi
+   for arg in "$@"; do args+=(--kernel-arg "$arg"); done
+-  bash "$DEVICE/scripts/build-status-app.sh" "$PROJ/status-app" > "$PROJ/status-app.log" 2>&1 || { tail -20 "$PROJ/status-app.log" >&2; die "MiPadTools did not build"; }
+-  export LIUQIN_STATUS_APP="$PROJ/status-app/build/MiPadTools.app"
++  [ -s "$PROJ/pack/release-addon.bin" ] || die "missing 0.3.0 addon"
+   # A build that stopped in the firmware leaves uefi-sheng's patches in this generated checkout, and the next one refuses them.
+   for arg in "$PROJ"/UniXNU/out/feeds/mu_basecore-*; do [ ! -e "$arg/.git" ] || git -C "$arg" checkout -q -- .; done
+   before=$(shasum -a 256 "$WORK/boot/boot.img" 2> /dev/null | cut -c1-64 || true)
+@@ -215,7 +224,9 @@ boot() {
+ pack() {   # with an account of nobody's (admin, admin) and a placeholder for the device number, which the installer replaces
+   local version=${1:?a version, such as 0.1.0} P="$PROJ/pack" image="$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg"
+   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "three numbers with dots between them: $version"
+-  if [ "$(ram_gb)" = 12 ]; then [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
++  if [ "${LIUQIN_PHASE:-}" = kernel ]; then
++    [ "$(ram_gb)" = 8 ] || die "Tianma 8 GB build required"
++  elif [ "$(ram_gb)" = 12 ]; then [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
+   else
+     [ -f "$P/$version/pack.json" ] || die "make pack $version for 12 GB first; the build for $(ram_gb) GB is added to it"
+     [ ! -e "$P/$version/memory-$(ram_gb)" ] || die "pack/$version has a build for $(ram_gb) GB already"
+@@ -242,7 +253,10 @@ pack() {   # with an account of nobody's (admin, admin) and a placeholder for th
+ system() {
+   export LIUQIN_RAM_GB="$(ram_gb)"
+   export UNIXNU_DEVICE="$(variant_device)"; umask 077
+-  cd "$DEVICE"; python3 scripts/build-userdata-macos.py --page-size 16k
++  cd "$DEVICE"
++  python3 scripts/prepare-macos-install.py --page-size 16k
++  python3 scripts/build-userdata-macos.py --page-size 16k
++  if [ "${LIUQIN_PACK_ONLY:-0}" = 1 ]; then return 0; fi
+   mkdir -p "$OUT"; chmod 700 "$OUT"
+   python3 "$PROJ/UniXNU/scripts/make-android-sparse.py" "$WORK/userdata/userdata-root.img" "$OUT/userdata-root.simg"
+   echo "ready: $OUT/userdata-root.simg"
+diff --git a/scripts/check-liuqin.py b/scripts/check-liuqin.py
+index a265461..68b2a92 100644
+--- a/scripts/check-liuqin.py
++++ b/scripts/check-liuqin.py
+@@ -102,7 +102,7 @@ def main():
+     layouts = {
+         '12': dict(high_end=0xA80000000, high_main=0x8E8000000, userdata=241556238336,
+                    touch_fw='touch-fw=0', panel='CSOT'),
+-        '8': dict(high_end=0x980000000, high_main=0x840000000, userdata=113596411904,
++        '8': dict(high_end=0x980000000, high_main=0x840000000, userdata=241556238336,
+                   touch_fw='touch-fw=1', panel='Tianma'),
+     }
+     if ram_gb not in layouts:
+diff --git a/variants/8gb.toml b/variants/8gb.toml
+index 03382d9..5368672 100644
+--- a/variants/8gb.toml
++++ b/variants/8gb.toml
+@@ -1,4 +1,4 @@
+-# Optional 8 GB + 128 GB Tianma variant for liuqin. The default board.toml is
++# Optional 8 GB + 256 GB Tianma variant for liuqin. The default board.toml is
+ # the 12 GB + 256 GB CSOT reference; scripts/liuqin_variant.py merges these
+ # values into a temporary device tree when LIUQIN_RAM_GB=8 (or --ram 8gb).
+ 
+@@ -6,16 +6,16 @@
+ "touch_fw" = 1
+ 
+ ["board"]
+-"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 8GB/128GB)"
++"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 8GB/256GB)"
+ 
+ ["userdata"]
+-"last_lba" = 30491642
++"last_lba" = 61731834
+ 
+ ["firmware"."defines"]
+ "LIUQIN_RAM_GB" = "8"
+ 
+ ["payload"."runtime"]
+-"data_gib" = 80
++"data_gib" = 200
+ 
+ ["payload"."adt"]
+ "owned_memory_size" = "0x100000000"
