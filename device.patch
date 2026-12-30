@@ -1,0 +1,517 @@
+diff --git a/board.toml b/board.toml
+index 3447352..84b1407 100644
+--- a/board.toml
++++ b/board.toml
+@@ -3,7 +3,7 @@
+ ["board"]
+ "name" = "liuqin"
+ "soc" = "SM8475"
+-"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 12GB/256GB)"
++"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 8GB/256GB, Tianma)"
+ "kit" = "sheng"
+ "soc_source" = "sm8475"
+ "os_profile" = "macos-27.3-26C5035r"
+@@ -13,7 +13,7 @@
+ "page_size" = 16384
+ 
+ ["userdata"]
+-# Measured on this 12 GB + 256 GB tablet on 2026-12-25 (read-only, sysfs):
++# Measured on the 256 GB layout, also checked against the 8 GB unit before Linux installation:
+ #   logical_block_size = 4096; /dev/block/sda35 (userdata) start = 22,065,152 and size = 471,789,528 512-byte sectors
+ #   = 241,556,238,336 bytes, first_lba = 0x2A1600, last_lba = 0x3ADF3FA.
+ "first_lba" = 2758144
+@@ -82,7 +82,7 @@
+ "MEMORY_PROTECTION" = "TRUE"
+ "SHIP_MODE" = "FALSE"
+ "BUILDID_STRING" = "liuqin-macos27"
+-"LIUQIN_RAM_GB" = "12"
++"LIUQIN_RAM_GB" = "8"
+ "SHENG_BOOT_GUARD" = "0"
+ 
+ ["payload"]
+@@ -119,7 +119,8 @@
+   "offline-hid-home=1",
+   "touch=4",
+   "touch-hid=1",
+-  "touch-fw=0",
++  "touch-fw=1",
++  "liuqin-pen=1",
+   "buttons=1",
+   "backlight=1",
+   "cpufreq=4",
+@@ -217,17 +218,18 @@
+ 
+ ["payload"."adt"]
+ "chip_id" = "6050"
+-# 12 GB unit, in step with MemoryMapLib.c: DarwinBoot makes the whole high bank (0x800000000..0xA80000000) the kernel's window, and the
+-# kernel adopts the free memory of the low bank through the outside table. Every page of it is tried before it is used. Boot argument
+-# memory-outside=0 leaves the low bank alone, as it was up to start 25.
+-"owned_memory_size" = "0x180000000"
++# 8 GB unit, in step with MemoryMapLib.c (0x800000000..0x980000000 high DRAM): DarwinBoot places the 4 GiB owned window inside the
++# free high DRAM run (0x840000000..0x97FF00000) with firmware headroom; remaining free high/low DRAM is reported through the outside table.
++"owned_memory_size" = "0x100000000"
+ "owned_memory_excluded_ranges" = 64
+ "loader_inputs" = true
+ "owned_memory_outside_ranges" = 64
+ # What the kernel leaves alone whatever the firmware's map says: the hypervisor's and the coprocessors' memory with command DB, SMEM and the
+ # GPU's zap shader; from video to the end of the memory that ABL loads this image into, with ADSP and ramoops; the panel's picture; the
+ # trusted virtual machines'; the secure world's; the last 128 MiB, where the DSP's audio buffer lies at a fixed place (AudioProbe.cpp,
+-# 0xFC000000) and 0xF8000000 once answered with an SError, which the kernel's test of a page does not catch.
++# 0xFC000000) and 0xF8000000 once answered with an SError, which the kernel's test of a page does not catch. The 8 GB unit has the
++# same low-bank carveout addresses; its firmware/DXE regions (XBL RAMDUMP, the UEFI FD and boot-services area, and the DXE Heap)
++# are kept out of the outside table rather than handing kernel memory over them.
+ "owned_memory_outside_reserved" = [
+   "0x80000000:0x0BC00000", "0x9EE00000:0x1C200000", "0xE0000000:0x00B00000", "0xE5500000:0x00200000", "0xE8800000:0x08C00000",
+   "0xF8000000:0x08000000",
+diff --git a/firmware/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c b/firmware/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c
+index abff2a7..1eb377a 100644
+--- a/firmware/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/firmware/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -1,5 +1,5 @@
+ /** @file
+-  Memory map of the Xiaomi Pad 6 Pro (liuqin, Qualcomm SM8475, 12GB variant).
++  Memory map of the Xiaomi Pad 6 Pro (liuqin, Qualcomm SM8475, 8GB variant).
+ 
+   Low DDR reservations cross-checked against stock HyperOS uefiplat.cfg
+   (OS3.0.7.0.VMYCNXM, MaxMemoryRegions 74). With LIUQIN_VENDOR_HW=0 (no vendor
+@@ -22,12 +22,7 @@ gMemoryDescriptor[] = {
+   {"AOP",                 0x80800000,  0x000A0000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+   {"SMEM",                0x80900000,  0x00200000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+   {"CUCP FW",             0x80B00000,  0x00100000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+-  // The regions marked "HLOS" are the ones this tablet's Android lists as System RAM in /proc/iomem: memory that
+-  // the hypervisor and the secure world leave to the operating system. The one at 0x8BC00000 is the modem's, which a Wi-Fi tablet
+-  // has none of. Everything that a processor of the chip runs from, the firmware and the panel's picture stay reserved.
+-  {"PIL Reserved",        0x85200000,  0x06A00000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+-  {"HLOS Modem",          0x8BC00000,  0x13200000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+-  {"PIL Reserved 2",      0x9EE00000,  0x02600000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
++  {"PIL Reserved",        0x85200000,  0x1C200000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+   {"Display Demura",      0xA1400000,  0x02B00000,  AddMem,    MEM_RES,      SYS_MEM_CAP,       Reserv,     WRITE_THROUGH_XN},
+   {"DBI Dump",            0xA6000000,  0x00F00000,  NoHob,     MMAP_IO,      INITIALIZED,       Conv,       UNCACHED_UNBUFFERED_XN},
+   {"FD Reserved",         0xA7000000,  0x00100000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       BsData,     WRITE_BACK},
+@@ -43,30 +38,24 @@ gMemoryDescriptor[] = {
+   {"UEFI RESV",           0xA7ED9000,  0x00127000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       BsData,     WRITE_BACK_XN},
+   {"Kernel",              0xA8000000,  0x10000000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+   {"Display Reserved",    0xB8000000,  0x02B00000,  AddMem,    MEM_RES,      SYS_MEM_CAP,       Reserv,     WRITE_THROUGH_XN},
+-  {"HLOS Middle",         0xBB000000,  0x25000000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+-  {"VM PIL",              0xE0000000,  0x00B00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"HLOS Trusted UI",     0xE0B00000,  0x04A00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+-  {"VM Rings",            0xE5500000,  0x00200000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"HLOS Low",            0xE5700000,  0x03100000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
++  {"OEM VM",              0xBB000000,  0x05000000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
++  {"MTE Reserved",        0xC0000000,  0x20000000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
++  {"VM PIL",              0xE0000000,  0x05700000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+   {"TZ STATS",            0xE8800000,  0x01000000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+   {"QTEE",                0xE9B00000,  0x00500000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+   {"TZApps Reserved",     0xEA000000,  0x07400000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+-  {"HLOS High",           0xF1400000,  0x06C00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+   {"Audio DMA",           0xF8000000,  0x00100000,  AddMem,    MEM_RES,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+   {"DXE Heap",            0xF8100000,  0x07B00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+ 
+-  // High DRAM Regions (12GB Xiaomi Pad 6 Pro full high bank 0x800000000..0xA80000000 = 10.00 GiB): the kernel's window is this whole
+-  // bank, with what is reserved in it as an excluded range. Android's System RAM ends at 0x8398FFFFF here and begins again at
+-  // 0x840000000, but for 30 MiB at 0x839F00000 that stay with the reserved part.
+-  // The bootloader of HyperOS 3 (OS3.0.7.0.VMYCNXM) keeps 6 MiB more, 0x837500000..0x837B00000: it leaves them out of the memory node, and
+-  // DarwinBoot cleans the cache over all of the window that is not reserved here, right before it enters the kernel.
++  // 8 GiB / 256 GB Tianma. Restrict the upper bank to the intersection
++  // of the live 256 GB FDT and the Tianma 8 GB UEFI layout; keep the OS3
++  // exclusion and last MiB. Never allocate the model-dependent islands.
+   {"DRAM High Low",       0x800000000, 0x37400000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+   {"HYP Reserved OS3",    0x837400000, 0x00800000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"DRAM High Middle",    0x837C00000, 0x01C00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+-  {"HYP Reserved",        0x839800000, 0x06800000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"DRAM High Outside",   0x840000000, 0xA7E00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+-  {"Window Split Guard",  0x8E7E00000, 0x00200000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"DRAM High Main",      0x8E8000000, 0x198000000, AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
++  {"DRAM High Middle",    0x837C00000, 0x01A00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
++  {"HYP Reserved",        0x839600000, 0x06A00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
++  {"DRAM High Main",      0x840000000, 0x13FF00000, AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
++  {"DRAM Top Reserved",   0x97FF00000, 0x00100000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+ 
+   // Other Memory Regions
+   {"IMEM Base",           0x14680000,  0x0002A000,  NoHob,     MMAP_IO,      INITIALIZED,       Conv,       NS_DEVICE},
+diff --git a/firmware/StartStage/head.S b/firmware/StartStage/head.S
+index 6245fac..05b21eb 100644
+--- a/firmware/StartStage/head.S
++++ b/firmware/StartStage/head.S
+@@ -132,7 +132,7 @@ vectors:
+ 	.balign	16
+ 	.globl	touch_firmware, touch_firmware_end
+ touch_firmware:
+-	.incbin	"novatek_nt36532_m81_fw_csot.bin"
++	.incbin	"novatek_nt36532_m81_fw_tm.bin"
+ touch_firmware_end:
+ 
+ 	.section .data, "aw"
+diff --git a/package/LiuqinPen.h b/package/LiuqinPen.h
+new file mode 100644
+index 0000000..943b6e2
+--- /dev/null
++++ b/package/LiuqinPen.h
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// NT36532 on liuqin, after nvt_read strips the transfer prefix.
++// The 14-byte pen extension follows the 65-byte finger report.
++// Field offsets: psych2090707/liuqin-fedora v0.2.0-beta.1, NT36xxx;
++// the pen uses the same 1/10 pixel grid as the macOS touch path.
++#pragma once
++#include <stdint.h>
++#include <stddef.h>
++#ifndef __cplusplus
++#include <stdbool.h>
++#endif
++
++enum { LIUQIN_FINGER_BYTES = 65, LIUQIN_FRAME_BYTES = 79 };
++enum liuqin_pen_action { LiuqinFingers, LiuqinSuppress, LiuqinInk, LiuqinHold };
++struct liuqin_pen_sample {
++    uint16_t x, y, pressure, distance;
++    int8_t tiltX, tiltY;
++    uint8_t buttons;
++    bool valid;
++};
++struct liuqin_pen_state { bool near, down; unsigned missed; };
++
++static inline uint16_t liuqin_pen_word(const uint8_t *p) {
++    return (uint16_t)(((unsigned)p[0] << 8) | p[1]);
++}
++static inline struct liuqin_pen_sample liuqin_pen_decode(const uint8_t *data, size_t len) {
++    struct liuqin_pen_sample result = {0,0,0,0,0,0,0,false};
++    if (!data || len < LIUQIN_FRAME_BYTES) return result;
++    const uint8_t *p = data + LIUQIN_FINGER_BYTES;
++    if (p[0] == 0xff) { result.valid = true; return result; }
++    if (p[0] != 1) return result; // identity, diagnostic or incomplete
++    result.x = liuqin_pen_word(p + 1);
++    result.y = liuqin_pen_word(p + 3);
++    result.pressure = liuqin_pen_word(p + 5);
++    result.tiltX = (int8_t)p[7];
++    result.tiltY = (int8_t)p[8];
++    result.distance = liuqin_pen_word(p + 9);
++    result.buttons = p[11] & 3;
++    if (result.x > 18000 || result.y > 28800 || result.pressure == 0xffff) return result;
++    if (result.x == 18000) --result.x;
++    if (result.y == 28800) --result.y;
++    result.valid = true;
++    return result;
++}
++static inline enum liuqin_pen_action liuqin_pen_step(struct liuqin_pen_state *s, struct liuqin_pen_sample p) {
++    const bool wasNear = s->near;
++    if (!p.valid && wasNear && s->missed < 2) { ++s->missed; return LiuqinHold; }
++    s->missed = 0;
++    s->down = p.valid && p.pressure != 0;
++    s->near = s->down || (p.valid && p.distance != 0);
++    if (s->down) return LiuqinInk;
++    return (wasNear || s->near) ? LiuqinSuppress : LiuqinFingers;
++}
+diff --git a/package/TouchProbe.cpp b/package/TouchProbe.cpp
+index 727f00f..16e5558 100644
+--- a/package/TouchProbe.cpp
++++ b/package/TouchProbe.cpp
+@@ -26,6 +26,7 @@ extern "C" {
+ #include "TouchBoard.h"
+ #include "TouchLid.h"
+ #include "TouchReload.h"
++#include "LiuqinPen.h"
+ #include "TouchTrace.h"
+ #include "SmmuBypass.h"
+ extern const uint8_t native_touch_firmware[] __attribute__((weak_import));
+@@ -944,7 +945,12 @@ static void touchThread(void *, wait_result_t) {
+         nanoseconds_to_absolutetime(50000000ull, &liftGuardTicks);   // 50 ms safety poll while fingers are down
+         // NT36532 hardware coordinate packet at event_buf: 65 bytes (10 fingers x 6 bytes + 5 trailer bytes).
+         // nvt_read() strips the SPI address+dummy bytes, so slot i sits at pkt[6*i] (offset 0, not 1).
+-        constexpr size_t kCoordPacketLen = 65;
++        constexpr size_t kCoordPacketLen = LIUQIN_FRAME_BYTES;
++        unsigned penOption = 0;
++        PE_parse_boot_argn("liuqin-pen", &penOption, sizeof penOption);
++        bool usePen = penOption == 1 && fwSelect == 1;
++        struct liuqin_pen_state penState = {};
++        unsigned readErrors = 0;
+         uint8_t pkt[kCoordPacketLen] = {};
+         struct touch_reload reload = {};
+         const auto loadAgain = [&](touch_reload_reason why) {
+@@ -952,6 +958,7 @@ static void touchThread(void *, wait_result_t) {
+             const nvt_contact none[1] = {};
+             if (prevCount) publish(0, none);
+             native_touch_contacts = prevCount = 0;
++            penState = {};
+             const bool sleeps = gSpiWait.armed;
+             gSpiWait.armed = false;      // every transfer polled, as at the first load
+             const uint64_t from = touchTicks();
+@@ -974,7 +981,7 @@ static void touchThread(void *, wait_result_t) {
+         (void)recordPaths;
+         for (;;) {
+             if (irqArmed) {
+-                if (prevCount > 0) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, mach_absolute_time() + liftGuardTicks);
++                if (prevCount > 0 || penState.near) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, mach_absolute_time() + liftGuardTicks);
+                 else assert_wait((event_t)&gTouchIrqEvents, THREAD_UNINT);
+                 if (gTouchIrqEvents != seen) clear_wait(current_thread(), THREAD_AWAKENED);
+                 else thread_block(THREAD_CONTINUE_NULL);
+@@ -995,11 +1002,19 @@ static void touchThread(void *, wait_result_t) {
+             if (high) ++s->irqSeen;
+             native_touch_loop_step = 4;
+             const uint64_t readAt = touchTicks();
+-            if (nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) {
++            if (nvt_read(&s->chip, s->chip.map->event_buf, pkt, usePen ? sizeof pkt : LIUQIN_FINGER_BYTES)) {
++                if (usePen && ++readErrors >= 3) {
++                    if (prevCount) { const nvt_contact none[1] = {}; publish(0, none); }
++                    native_touch_contacts = prevCount = 0;
++                    penState = {};
++                    usePen = false;
++                    IOLog("liuqin touch: pen read failed, using finger packets\n");
++                }
+                 fail(11, NVT_ERR_BUS);
+                 IOSleep(10);
+                 continue;
+             }
++            readErrors = 0;
+             touchCostAdd(7, readAt);
+             native_touch_cost[4] = native_touch_cost[4] + 1;
+             native_touch_loop_step = 5;
+@@ -1047,7 +1062,32 @@ static void touchThread(void *, wait_result_t) {
+                 out[n].weight = 100;
+                 ++n;
+             }
+-            if (const auto why = touch_reload_frame(&reload, pkt, n); why != TouchKeep) {++s->bad; loadAgain(why); continue;}
++            if (usePen) {
++                const liuqin_pen_sample sample = liuqin_pen_decode(pkt, sizeof pkt);
++                const bool wasDown = penState.down;
++                const bool wasNear = penState.near;
++                const auto action = liuqin_pen_step(&penState, sample);
++                // A pen and a finger can both use path 1. Lift before reusing it.
++                if (action == LiuqinInk && !wasDown && prevCount) {
++                    const nvt_contact none[1] = {};
++                    publish(0, none);
++                    native_touch_contacts = prevCount = 0;
++                }
++                if (action == LiuqinInk) {
++                    n = 1;
++                    out[0] = {};
++                    out[0].slot = 0;
++                    out[0].tracking_id = 1;
++                    out[0].x = sample.x; out[0].y = sample.y;
++                    out[0].area = 1;
++                    out[0].peak = out[0].weight = sample.pressure;
++                } else if (action == LiuqinHold && !reload.closed) {
++                    continue;
++                } else if (action == LiuqinSuppress || wasNear) {
++                    n = 0;
++                }
++            }
++            if (const auto why = touch_reload_frame(&reload, pkt, n || penState.near); why != TouchKeep) {++s->bad; loadAgain(why); continue;}
+             native_touch_valid = native_touch_valid + 1;
+             native_touch_frames = native_touch_frames + 1;
+             native_touch_loop_step = 7;
+diff --git a/scripts/build-mac.sh b/scripts/build-mac.sh
+index 59139f6..774a811 100755
+--- a/scripts/build-mac.sh
++++ b/scripts/build-mac.sh
+@@ -31,13 +31,23 @@ export UNIXNU_KERNELCACHE="$PROJ/UniXNU/out/ipsw/26C5035r/kernelcache.decompress
+ die() { echo "error: $*" >&2; exit 1; }
+ 
+ tools() {
+-  [ "$(uname -m)" = arm64 ] || die "a Mac with Apple silicon is needed"
++  local host arch mamba
++  host=$(uname -m)
++  case "$host" in
++    arm64) arch=aarch64; mamba=osx-arm64 ;;
++    x86_64) arch=x86_64; mamba=osx-64 ;;
++    *) die "unsupported build host $host" ;;
++  esac
++  # Build tools run on the host. The device code, including Metal, remains arm64e.
++  mkdir -p "$T"
++  xcrun --sdk macosx clang -target arm64e-apple-macos26.0 -x c -c /dev/null -o "$T/check-arm.o" || die "missing arm64e compiler"
++  xcrun lipo -archs "$T/check-arm.o" | grep -qw arm64e || die "wrong compiler target"
+   [ -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform" ] || die "Xcode itself is needed, not only the command line tools; set DEVELOPER_DIR if it is not selected"
+   local D="$T/downloads" jobs=() failed=0 v n name
+   mkdir -p "$T/bin" "$D"; cd "$D"
+   export MAMBA_ROOT_PREFIX="$T/mamba" CONDA_PKGS_DIRS="$T/mamba/pkgs"
+   ( if [ ! -x "$T/bin/micromamba" ]; then
+-      curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-arm64/latest -o mm.tar.bz2
++      curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/$mamba/latest -o mm.tar.bz2
+       tar -xjf mm.tar.bz2 -C "$T" bin/micromamba
+     fi
+     create() { "$T/bin/micromamba" create -y -q --no-rc --no-env -p "$1" -c conda-forge --override-channels "${@:2}"; }
+@@ -47,7 +57,7 @@ tools() {
+     mkdir -p "$T/uefi-toolchain"; ln -sf "$T/uefi-llvm/bin/clang-23" "$T/uefi-toolchain/clang"
+     for n in llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do ln -sf "$T/uefi-llvm/bin/$n" "$T/uefi-toolchain/$n"; done ) & jobs+=($!)
+   ( if [ ! -x "$T/cargo/bin/rustup" ]; then
+-      v=https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init
++      v=https://static.rust-lang.org/rustup/dist/${arch}-apple-darwin/rustup-init
+       curl -fsSL --retry 3 $v -o rustup-init; curl -fsSL $v.sha256 -o rustup-init.sha256
+       [ "$(shasum -a 256 rustup-init | cut -d' ' -f1)" = "$(cut -d' ' -f1 rustup-init.sha256)" ]
+       chmod +x rustup-init; ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+@@ -59,7 +69,7 @@ tools() {
+     fi ) & jobs+=($!)
+   ( if [ ! -x "$T/bin/ipsw" ]; then
+       v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/blacktop/ipsw/releases/latest | sed 's#.*/v##')
+-      name="ipsw_${v}_macOS_arm64.tar.gz"
++      name="ipsw_${v}_macOS_${host}.tar.gz"
+       curl -fsSL --retry 3 "https://github.com/blacktop/ipsw/releases/download/v$v/$name" -o "$name"
+       curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v$v/checksums.txt" -o ipsw-checksums.txt
+       grep " $name\$" ipsw-checksums.txt | shasum -a 256 -c -
+@@ -200,7 +210,7 @@ pack() {   # with an account of nobody's (admin, admin) and a placeholder for th
+   mkdir -p "$P"
+   [ -f "$P/blank.dbr" ] || sudo /usr/bin/env PYTHONDONTWRITEBYTECODE=1 "$T/env/bin/python3" "$PROJ/UniXNU/scripts/make-macos-data-seed.py" "$image" "$P/blank.dbr" \
+     --gib 200 --volume-uuid "$(volume_uuid)" --skip-setup
+-  [ -f "$P/seed/sizes.json" ] || python3 "$DEVICE/scripts/make-installer-seed.py" "$PROJ/UniXNU" "$image" "$P/blank.dbr" "$P/seed" --from 24 --to 480
++  [ -f "$P/seed/sizes.json" ] || python3 "$DEVICE/scripts/make-installer-seed.py" "$PROJ/UniXNU" "$image" "$P/blank.dbr" "$P/seed" --from 200 --to 200
+   export LIUQIN_VERSION="$version"
+   package "$P/seed/seed.dbr" 0000000000000002
+   rm -rf "$P/base"; mkdir "$P/base"; cp "$WORK/boot/boot.img" "$WORK/boot/boot.json" "$WORK/payload/payload.img" "$WORK/payload/payload.json" "$P/base/"
+@@ -210,7 +220,10 @@ pack() {   # with an account of nobody's (admin, admin) and a placeholder for th
+ 
+ system() {
+   export UNIXNU_DEVICE="$DEVICE"; umask 077
+-  cd "$DEVICE"; python3 scripts/build-userdata-macos.py --page-size 16k
++  cd "$DEVICE"
++  python3 scripts/prepare-macos-install.py --page-size 16k
++  python3 scripts/build-userdata-macos.py --page-size 16k
++  if [ "${LIUQIN_PACK_ONLY:-0}" = 1 ]; then return 0; fi
+   mkdir -p "$OUT"; chmod 700 "$OUT"
+   python3 "$PROJ/UniXNU/scripts/make-android-sparse.py" "$WORK/userdata/userdata-root.img" "$OUT/userdata-root.simg"
+   echo "ready: $OUT/userdata-root.simg"
+diff --git a/scripts/check-liuqin.py b/scripts/check-liuqin.py
+index 7c0555b..c29431b 100644
+--- a/scripts/check-liuqin.py
++++ b/scripts/check-liuqin.py
+@@ -94,18 +94,27 @@ def main():
+     stack = re.search(r'PcdCPUCoresStackBase\|(0x[0-9a-fA-F]+)', dsc)
+     if not stack or not any(n == 'UEFI Stack' and a == int(stack.group(1), 16) for n, a, _, _ in rows):
+         errors.append('stack configuration does not match memory descriptor')
+-    if not any(n == 'DRAM High Main' and a == 0x8E8000000 for n, a, s, _ in rows):
+-        errors.append('12 GB high DRAM map descriptor missing')
+-    if any(a + s > 0xA80000000 for _, a, s, _ in rows):
+-        errors.append('memory descriptor exceeds the 12 GB high DRAM end 0xA80000000')
++    if not any(n == 'DRAM High Main' and a == 0x840000000 for n, a, s, _ in rows):
++        errors.append('8 GB high DRAM map descriptor missing')
++    if any(a + s > 0x980000000 for _, a, s, _ in rows):
++        errors.append('memory descriptor exceeds the 8 GB high DRAM end 0x980000000')
+ 
++    if BOARD['payload']['adt']['owned_memory_size'] != '0x100000000':
++        errors.append('8 GB owned window must be 4 GiB')
++    if not any(n == 'DRAM High Main' and a == 0x840000000 and s == 0x13ff00000 and 'Conv' in attrs for n,a,s,attrs in rows):
++        errors.append('8 GB main high range or top guard changed')
++    for n,a,s,attrs in rows:
++        if a >= 0x800000000 and 'Conv' in attrs and not any(
++                lo <= a and a+s <= hi for lo,hi in [(0x800000000,0x837400000),
++                (0x837c00000,0x839600000),(0x840000000,0x97ff00000)]):
++            errors.append(f'unsafe high memory: {n}')
+     userdata = BOARD['userdata']
+     capacity = (userdata['last_lba'] - userdata['first_lba'] + 1) * userdata.get('lba_bytes', 4096)
+     if capacity != 241556238336:
+-        errors.append(f'12 GB + 256 GB userdata capacity changed: {capacity}')
++        errors.append(f'8 GB + 256 GB userdata capacity changed: {capacity}')
+     payload = BOARD['payload']
+-    if 'touch-fw=0' not in payload.get('kernel_args', []):
+-        errors.append('CSOT touch-fw=0 kernel argument missing')
++    if 'touch-fw=1' not in payload.get('kernel_args', []):
++        errors.append('Tianma touch-fw=1 kernel argument missing')
+     for name, digest in (
+         ('novatek_nt36532_m81_fw_tm.bin', '3d9737da5e0fc3ea64e340c495067d4d6dcbd5ca2a2351fe955ec88fab35da1e'),
+         ('novatek_nt36532_m81_fw_csot.bin', '2582cf81d6eeb69b57cb8b18b2afe683e9cd7e20ed0be390e14ed75302b0c584'),
+diff --git a/scripts/check-low-memory.py b/scripts/check-low-memory.py
+index 1ae1272..4bc3dd7 100644
+--- a/scripts/check-low-memory.py
++++ b/scripts/check-low-memory.py
+@@ -13,13 +13,10 @@ import tomllib
+ ROOT = Path(__file__).resolve().parents[1]
+ MAP = ROOT / 'firmware/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c'
+ SOURCES = ('package', 'drivers', 'hal')
++# The 8 GB map's low bank has no HLOS free ranges outside the firmware/display/kernel carveouts, and board.toml keeps the remaining
++# conventional XBL/UEFI/DXE regions reserved, so no driver address below 4 GiB is handed out. Entries are added here only for a
++# non-buffer constant that lands in a range the board actually hands out.
+ NOT_BUFFERS = {
+-    ('drivers/ShengUfs/NativeUfs.cpp', 0x9c900000): 'a translation that is only checked, and only with wifi=2',
+-    ('drivers/ShengUfs/NativeUfs.cpp', 0xc0000000): 'the block of an identity map',
+-    ('drivers/ShengUfs/NativeUfs.cpp', 0xd0000000): 'a translation that is only checked',
+-    ('drivers/ShengUfs/NativeUfs.cpp', 0xdead0000): 'the mark of a check that took too long',
+-    ('hal/ShengAudioPlugIn.c', 0x90000000): 'the opcode of adrp',
+-    ('drivers/QcomDwc3/QcomUcsi.h', 0xdbe70000): "a mask of the USB-C controller's notifications",
+ }
+ 
+ 
+@@ -27,6 +24,8 @@ def handed_out():
+     """Ranges below 4 GiB that the kernel takes, and the reserved ones."""
+     free = [(int(m[1], 16), int(m[2], 16)) for m in
+             re.finditer(r'\{"[^"]+"\s*,\s*(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+),\s*AddMem,[^}]*\b(?:Conv|BsData)\b', MAP.read_text())]
++    if not free:
++        sys.exit('the memory map was not understood: no conventional or boot-services region found')
+     board = tomllib.loads((ROOT / 'board.toml').read_text())
+ 
+     def find(node):
+@@ -49,7 +48,7 @@ def handed_out():
+ def main():
+     ranges, errors, used = handed_out(), [], set()
+     if not ranges:
+-        sys.exit('no memory below 4 GiB is handed out: the memory map or board.toml was not understood')
++        print('no memory below 4 GiB is handed out: the low bank stays with firmware, display and DXE carveouts')
+     for folder in SOURCES:
+         for path in sorted((ROOT / folder).rglob('*')):
+             name = path.relative_to(ROOT).as_posix()
+@@ -66,11 +65,13 @@ def main():
+                 line = text.count('\n', 0, match.start()) + 1
+                 errors.append(f'{name}:{line}: {value:#x} is memory the kernel hands out')
+     errors += [f'{name}: {value:#x} is no longer there; take it off the list' for name, value in sorted(set(NOT_BUFFERS) - used)]
+-    print('handed out below 4 GiB: ' + ', '.join(f'{low:#x}-{high:#x}' for low, high in ranges) +
+-          f' ({sum(high - low for low, high in ranges) >> 20} MiB)')
++    if ranges:
++        print('handed out below 4 GiB: ' + ', '.join(f'{low:#x}-{high:#x}' for low, high in ranges) +
++              f' ({sum(high - low for low, high in ranges) >> 20} MiB)')
+     if errors:
+         sys.exit('\n'.join(errors))
+-    print('no driver uses a fixed address in it')
++    if ranges:
++        print('no driver uses a fixed address in it')
+ 
+ 
+ main()
+diff --git a/scripts/package.sh b/scripts/package.sh
+index c9b7909..769b516 100644
+--- a/scripts/package.sh
++++ b/scripts/package.sh
+@@ -16,7 +16,7 @@ Options:
+   --page-size <16k|4k>    CPU page size (default: 16k = 16 KiB CPU + 4 KiB GPU hybrid).
+   --gpu-backend <m2v|native>
+                           Metal GPU backend (default/qualified for liuqin: m2v metal2vulkan/Turnip).
+-  --ram <12gb>            UEFI RAM memory-map target (this tree carries the 12 GB static board map).
++  --ram <8gb>            UEFI RAM memory-map target (this tree carries the 8 GB static board map).
+   --uefi <path>           Path to uefi-sheng checkout (forwarded to unixnu).
+   --init-data             Create a new installation Data seed if none exists (forwarded).
+   --dry-run               Print resolved paths, defconfig and command without building.
+@@ -32,7 +32,7 @@ OS_RAW=""
+ UNIXNU_ARG="${UNIXNU_ROOT:-}"
+ PAGE_SIZE_RAW=""
+ GPU_BACKEND="${UNIXNU_GPU_BACKEND:-m2v}"
+-RAM_RAW="12gb"
++RAM_RAW="8gb"
+ UEFI_ARG="${UNIXNU_UEFI:-}"
+ INIT_DATA=0
+ DRY_RUN=0
+@@ -64,7 +64,7 @@ while [ $# -gt 0 ]; do
+     --gpu-backend=*)
+       GPU_BACKEND="${1#*=}"; shift ;;
+     --ram)
+-      [ $# -ge 2 ] || { echo "error: --ram requires 12gb" >&2; exit 2; }
++      [ $# -ge 2 ] || { echo "error: --ram requires 8gb" >&2; exit 2; }
+       RAM_RAW="$2"; shift 2 ;;
+     --ram=*)
+       RAM_RAW="${1#*=}"; shift ;;
+@@ -115,9 +115,9 @@ case "$GPU_BACKEND" in
+ esac
+ 
+ case "$RAM_RAW" in
+-  12|12gb|12GB) RAM_LABEL="12gb" ;;
++  8|8gb|8GB) RAM_LABEL="8gb" ;;
+   *)
+-    echo "error: this tree has a 12 GB UEFI memory map; unsupported --ram '$RAM_RAW'" >&2
++    echo "error: this tree has a 8 GB UEFI memory map; unsupported --ram '$RAM_RAW'" >&2
+     exit 2 ;;
+ esac
+ 
+@@ -147,7 +147,7 @@ esac
+ export UNIXNU_PAGE_SIZE="$PAGE_SIZE_BYTES"
+ export UNIXNU_GPU_BACKEND="$GPU_BACKEND"
+ export UNIXNU_UNIQUE_CHIP_ID="${UNIXNU_UNIQUE_CHIP_ID:-00000001}"
+-export LIUQIN_RAM_GB=12
++export LIUQIN_RAM_GB=8
+ export UNIXNU_ROOT="$ROOT"
+ # Apple's original kernel cache for the prelink step: the copy that the release step extracts from the IPSW.
+ export UNIXNU_KERNELCACHE="${UNIXNU_KERNELCACHE:-$ROOT/out/ipsw/${OS_PROFILE##*-}/kernelcache.decompressed}"

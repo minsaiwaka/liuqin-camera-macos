@@ -1,0 +1,81 @@
+--- a/package/UsbProbe.cpp
++++ b/package/UsbProbe.cpp
+@@ -9,6 +9,9 @@
+ #include <pexpert/pexpert.h>
+ #include <kern/thread.h>
+ #include "UsbLog.h"
++#ifdef LIUQIN_CAMERA_PROBE
++extern "C" void liuqin_camera_probe(void);
++#endif
+ extern kmod_info_t g_kernel_kmod_info;
+ extern "C" bool qcom_dwc3_bring_up(void);
+ extern "C" volatile uint32_t *qcom_dwc3_registers(void);
+@@ -54,6 +57,9 @@
+     thread_terminate(current_thread());
+ }
+ extern "C" void sheng_usb_probe(void) {
++#ifdef LIUQIN_CAMERA_PROBE
++    liuqin_camera_probe();
++#endif
+     unsigned enabled = 0;
+     if (!PE_parse_boot_argn("usb", &enabled, sizeof enabled) || !enabled) return;
+     thread_t thread = nullptr;
+--- a/scripts/build-liuqin-gop-display-27.py
++++ b/scripts/build-liuqin-gop-display-27.py
+@@ -875,6 +875,37 @@
+ (USB_OUT / 'OriginalUsbXhciABI.h').write_text(xhci_header)
+ usb_flags = ('-I', str(USB_OUT), '-I', str(USB), '-I', str(KITS))
+ compile_cpp(USB / 'QcomDwc3.cpp', USB_OUT / 'QcomDwc3.o', usb_flags)
++camera_sources = []
++if os.environ.get('LIUQIN_CAMERA_LINK') == '1':
++    import runpy
++    cam = DEVICE / 'drivers/LiuqinCamera'
++    smmu = ROOT / 'kits/ArmSmmu4K'
++    make_camera = runpy.run_path(str(cam / 'build_objects.py'))['build_camera_archive']
++    make_camera(cam, KITS, smmu, board_dir, llvm, compile_cpp, compile_c, linked=input_objects)
++    camera_sources.extend(p for p in sorted(cam.iterdir()) if p.suffix in ('.cpp','.c','.h','.inc','.py'))
++    camera_sources.extend(smmu / ('ArmSmmu4K' + s + ext) for s in ('','Context','Program','Streams') for ext in ('.h','.c'))
++    camera_sources.extend(KITS / s for s in ('LiuqinCamera.h','LiuqinCameraStream.h','QcomRpmh.h','AppsSmmuLock.h'))
++if os.environ.get('LIUQIN_CAMERA_ARCHIVE') == '1':
++    # Separate, opt-in link input. Do not change the probe or add a second
++    # SMMU implementation to the kernel before the board allocator is ready.
++    import runpy
++    cam = DEVICE / 'drivers/LiuqinCamera'
++    make_camera = runpy.run_path(str(cam / 'build_objects.py'))['build_camera_archive']
++    make_camera(cam, KITS, ROOT / 'kits/ArmSmmu4K', board_dir, llvm, compile_cpp, compile_c)
++if os.environ.get('LIUQIN_CAMERA_PROBE') == '1':
++    cam = DEVICE / 'drivers/LiuqinCamera'
++    probe_flags = ('-I', str(cam), '-I', str(KITS))
++    if os.environ.get('LIUQIN_CAMERA_CONTROL_OWNER') == '1':
++        probe_flags += ('-DLIUQIN_CAMERA_CONTROL_OWNER=1',)
++    for name in (('CameraProbe',) if os.environ.get('LIUQIN_CAMERA_LINK') == '1' else ('Board', 'Sensor', 'Sm8475', 'CameraProbe')):
++        src = cam / (name + '.cpp')
++        obj = board_dir / ('Camera_' + name + '.o')
++        compile_cpp(src, obj, probe_flags)
++        input_objects.append(obj)
++        camera_sources.append(src)
++    camera_sources.extend([cam / n for n in ('Board.h','Capture.h','Sensor.h','SensorModes.inc','Sm8475.h','CameraHardware.h','CameraGcc.h')])
++    camera_sources.extend([KITS / n for n in ('LiuqinCamera.h','LiuqinCameraStream.h')])
++    usb_flags += ('-DLIUQIN_CAMERA_PROBE=1',)
+ compile_cpp(KITS / 'UsbProbe.cpp', USB_OUT / 'UsbProbe.o', usb_flags)
+ # usb=4: the kernel's messages on a serial port of the cable, over the polled controller core of QcomXnuUsbDebug.
+ USB_LOG = DEVICE / 'drivers/QcomXnuUsbDebug'
+@@ -1160,6 +1191,7 @@
+     KITS / 'BootDiagExport.c',
+     KITS / 'AppleARMBacklight.cpp',
+     KITS / 'UsbProbe.cpp',
++    *camera_sources,
+     KITS / 'UsbLog.h',
+     KITS / 'UsbLogSession.h',
+     *usb_log_sources,
+--- a/package/BluetoothProbe.cpp
++++ b/package/BluetoothProbe.cpp
+@@ -497,7 +497,7 @@
+         if(bt.powered) {
+             pump(nullptr);bool active=qbt_transport_active();
+             if(active!=bt.service){qbt_set_service(bt.core,active);bt.service=active;closeAt=active?0:nowNs(nullptr)+500000000ULL;}
+-            qbt_set_wifi_coex(bt.core,__atomic_load_n(&bt.awdl_coex,__ATOMIC_ACQUIRE)!=0);
++            qbt_set_wifi_coex(bt.core,true);
+             uint8_t tx[2048];size_t room=qbt_transmit_capacity(bt.core);
+             if(room>sizeof(tx))room=sizeof(tx);
+             if(room){uint32_t n=qbt_transport_tx_take(tx,(uint32_t)room);if(n && qbt_transmit(bt.core,tx,n))e=-EIO;}

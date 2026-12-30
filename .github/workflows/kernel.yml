@@ -1,0 +1,117 @@
+name: Liuqin macOS kernel
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: liuqin-camera-usb-kernel
+jobs:
+  pack:
+    if: github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: macos-26-intel
+    timeout-minutes: 150
+    env:
+      LIUQIN_CAMERA_PROBE: "1"
+      LIUQIN_CAMERA_LINK: "1"
+      LIUQIN_CAMERA_CONTROL_OWNER: "1"
+      PAD_WORK: UniXNU/out/liuqin/macos-27.3-26C5035r/liuqin_macos
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: overlay
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: fangjiejiee/xiaomi-pad-6pro-2-macos
+          ref: d51c107c16dc8278d7a3c838b8062084a268e4fb
+          path: device
+          persist-credentials: false
+      - name: Select the 8 GB Tianma target
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          cd device
+          git apply --check ../overlay/device.patch
+          git apply ../overlay/device.patch
+          git apply --check ../overlay/driver-src/usb.patch ../overlay/hardware.patch
+          git apply ../overlay/driver-src/usb.patch ../overlay/hardware.patch
+          mkdir -p drivers/LiuqinCamera
+          cp ../overlay/driver-src/drivers/LiuqinCamera/* drivers/LiuqinCamera/
+          cp ../overlay/driver-src/package/{LiuqinCamera.h,LiuqinCameraStream.h} package/
+          test -f package/LiuqinPen.h
+          grep -q '"touch-fw=1"' board.toml
+          grep -q '"last_lba" = 61731834' board.toml
+          df -h .
+          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcrun clang++ -std=c++17 -arch arm64 -fsyntax-only -Wall -Wextra -Werror -Ipackage \
+            drivers/LiuqinCamera/{Board,Sensor,Sm8475}.cpp
+          sudo -n true
+          cd ..
+          /usr/bin/shasum -a 256 -c <<< "f4af1cc44f9d4b814b2ca92190436bed51e244c90625d03cb9f903f002923d9a  overlay/recipient.pem"
+      - name: Install project toolchain
+        run: bash device/scripts/build-mac.sh tools
+      - name: Prepare pinned UniXNU and UEFI
+        run: |
+          bash device/scripts/build-mac.sh sources
+          tools/env/bin/python3 device/scripts/check-low-memory.py
+          tools/env/bin/python3 UniXNU/scripts/porting-record.py check --device device
+          df -h .
+      - name: Verify shared graphics and Data templates
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --retry 3 https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/download/0.1.7/installer.img -o "$RUNNER_TEMP/release.img"
+          export PATH="$PWD/tools/env/bin:$PATH"
+          bundle=turnip-metal/work/TurnipMetal.bundle
+          python3 overlay/turnip.py device "$RUNNER_TEMP/release.img" "$RUNNER_TEMP/kernel" "$bundle"
+          python3 overlay/pack_inputs.py configure device
+          python3 overlay/checkpoint.py configure
+          bash -n device/scripts/build-mac.sh
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in overlay/LICENSE -out "$RUNNER_TEMP/check.cms" -recip overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          codesign --verify --strict "$bundle"
+          codesign --verify --strict "$bundle/Contents/Resources/libAdrenoCompiler.dylib"
+          xcrun lipo -archs "$bundle/Contents/MacOS/TurnipMetal" | grep -qw arm64e
+          df -h .
+      - name: Install and validate the liuqin UEFI overlay
+        run: |
+          set -euo pipefail
+          export UNIXNU_UEFI="$PWD/uefi-sheng" UNIXNU_DEVICE="$PWD/device"
+          export PATH="$PWD/tools/env/bin:$PATH"
+          echo "PAD_CHECKPOINT=$PWD/checkpoint" >> "$GITHUB_ENV"
+          python3 device/scripts/prepare-uefi-overlay.py
+          cmp device/firmware/Resources/Configs/liuqin.toml uefi-sheng/Resources/Configs/liuqin.toml
+          test -f uefi-sheng/Platforms/Xiaomi/liuqinPkg/liuqin.dsc
+          python3 device/scripts/build-liuqin-dtb.py
+          python3 device/scripts/check-liuqin.py
+      - name: Fetch system components
+        run: |
+          bash device/scripts/build-mac.sh images
+          df -h .
+      - name: Generate verified root metadata
+        run: |
+          LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
+          df -h .
+      - name: Compile XNU and prelink the 8 GB kernel
+        run: |
+          set -euo pipefail
+          LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.1.7
+          PATH="$PWD/tools/env/bin:$PATH" tools/env/bin/python3 overlay/checkpoint.py save
+      - name: Encrypt the verified kernel delta and manifest
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/tools/env/bin:$PATH"
+          tar -cf "$RUNNER_TEMP/kernel.tar" -C checkpoint kernel.delta.zst checkpoint.json
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/kernel.tar" -out "$RUNNER_TEMP/kernel.cms" -recip overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$RUNNER_TEMP/kernel.cms"
+      - name: Return encrypted build
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-cms
+          path: ${{ runner.temp }}/kernel.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
