@@ -10,7 +10,7 @@ import tempfile
 def build_camera_archive(cam, kits, smmu, out, llvm, compile_cpp, compile_c, *, linked=None):
     names = ('Board', 'Sensor', 'Sm8475', 'Capture', 'Ife680', 'Csi680',
              'CameraBuffers', 'CameraIommu', 'ReceiverClocks', 'Pipeline', 'FrameTrial',
-             'CameraIdentity', 'Native', 'CameraRegistry', 'CameraBoard')
+             'CameraIdentity', 'Native', 'CameraRegistry', 'CameraBoard', 'CameraReservation', 'CameraUnit')
     flags = ('-I', str(cam), '-I', str(kits), '-I', str(smmu))
     # Wi-Fi and GPU already use ArmSmmu4K. Never force-load duplicate
     # public symbols or interpose a different implementation on those users.

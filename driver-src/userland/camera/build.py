@@ -20,7 +20,7 @@ def metadata(root, group):
         (bundle / "MacOS").mkdir(parents=True, exist_ok=True)
         info = dict(CFBundleIdentifier=identifier, CFBundleExecutable=name, CFBundlePackageType=kind,
                     CFBundleDisplayName="小米平板摄像头", CFBundleName=name,
-                    CFBundleShortVersionString="0.6", CFBundleVersion="6", LSMinimumSystemVersion="14.0",
+                    CFBundleShortVersionString="0.7", CFBundleVersion="7", LSMinimumSystemVersion="14.0",
                     CFBundleSupportedPlatforms=["MacOSX"], CFBundleDevelopmentRegion="zh_CN",
                     NSSystemExtensionUsageDescription="在视频通话中使用平板的前置或后置摄像头。")
         ent = {"com.apple.security.app-sandbox": True, "com.apple.security.application-groups": [group]}
@@ -36,15 +36,23 @@ def metadata(root, group):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--mach-service", required=True, help="Approved TeamIdentifierPrefix + app group")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--mach-service", help="Approved TeamIdentifierPrefix + app group")
+    mode.add_argument("--binaries-only", action="store_true", help="Compile without generating a team or entitlements")
     parser.add_argument("--metadata-only", action="store_true", help="Check the bundle layout without compiling")
     args = parser.parse_args()
-    if len(args.mach_service)>255 or not re.fullmatch(r"[A-Z0-9]{10}(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+", args.mach_service):
+    if args.binaries_only and args.metadata_only:
+        parser.error("metadata requires an approved app group")
+    if not args.binaries_only and (len(args.mach_service)>255 or not re.fullmatch(r"[A-Z0-9]{10}(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+", args.mach_service)):
         parser.error("expected an approved team-prefixed app group")
     out = args.destination.resolve()
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         parser.error("use a new or empty output directory")
-    app, binary = metadata(out, args.mach_service)
+    if args.binaries_only:
+        out.mkdir(parents=True, exist_ok=True)
+        app, binary = out / host_name, out / extension_name
+    else:
+        app, binary = metadata(out, args.mach_service)
     if args.metadata_only:
         print("Metadata only, no executables:", out)
         return
@@ -63,7 +71,9 @@ def main():
                     "-O", "-framework", "SystemExtensions", "-framework", "IOKit", "-framework", "AppKit",
                     "-framework", "AVFoundation",
                     here / "Host.swift", "-o", app], check=True)
-    print("Unsigned build:", app.parents[2])
+    for exe in (app, binary):
+        subprocess.run(["xcrun", "lipo", exe, "-verify_arch", "arm64"], check=True)
+    print("Unsigned build:", out if args.binaries_only else app.parents[2])
 
 if __name__ == "__main__":
     main()
