@@ -41,8 +41,8 @@ def check(ok, what):
         raise ValueError(what)
 
 
-def code_directory(root):
-    """Verify the sealed bytes before making an identity available to the board build."""
+def signature_slots(root):
+    """Read Mach-O slots directly; codesign display output varies by macOS version."""
     b = (root / MACH).read_bytes()
     magic, cpu, sub, kind, n, size = struct.unpack_from("<6I", b)
     check((magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 0, 2), "ARM64 executable")
@@ -66,6 +66,12 @@ def code_directory(root):
         length, = struct.unpack_from(">I", block, p + 4)
         check(8 <= length <= total - p, "slot range")
         blobs[slot] = block[p:p + length]
+    return b, sig, blobs
+
+
+def code_directory(root):
+    """Verify the sealed bytes before making an identity available to the board build."""
+    b, sig, blobs = signature_slots(root)
     if blobs.get(0x10000) == struct.pack(">II", 0xfade0b01, 8):
         del blobs[0x10000]  # empty CMS wrapper in ad-hoc signatures
     check(set(blobs) == {0, 2, 5, 7}, "unexpected code signature slots " + str(sorted(blobs)))
@@ -119,8 +125,10 @@ def stage(source, dest, signer):
             check(len(found)==1 and "Identifier="+IDENT+"\n" in info and "Signature=adhoc" in info
                   and "runtime" in info and "CDHash="+found[0][:40]+"\n" in info, "signed OS service")
             cd = found[0]
-            signed = subprocess.check_output([signer, "-d", "--entitlements", "-", root / BUNDLE])
-            check(plistlib.loads(signed) == ENT, "signed entitlements")
+            _, _, slots = signature_slots(root)
+            check(sha256(slots[0]).hexdigest() == cd, "codesign and Mach-O disagree")
+            check(slots[5][:4] == bytes.fromhex("fade7171") and
+                  plistlib.loads(slots[5][8:]) == ENT and 7 in slots, "signed entitlements")
         else:
             # rcodesign treats a Windows drive colon as the optional bundle scope separator.
             subprocess.run([str(signer), "sign", "--config-file", config.name, "--code-signature-flags", "runtime",
