@@ -16,6 +16,46 @@ def configure():
             revalidate(ctx.tree,ROOT,policies,name,raw,volume)
         finally:
             raw.unlink''')
+    # Use UniXNU's file reader without attaching a virtual disk on the runner.
+    # Native compression comes from the selected macOS SDK. Keep every hash,
+    # signature and block comparison, independent of the input reader.
+    udif=cli.with_name('udif.py')
+    replace(udif,'''                        decoder = decoder or lzfse()
+                        data = subprocess.run([decoder, '-decode'], input=data, capture_output=True, check=True).stdout''','''                        if decoder is None:
+                            import ctypes, os
+                            decoder = ctypes.CDLL(os.environ['LIUQIN_DECODER']).decode_lzfse
+                            decoder.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t)
+                            decoder.restype = ctypes.c_size_t
+                        target = ctypes.create_string_buffer(length + 1)
+                        if decoder(target, length + 1, data, len(data)) != length:
+                            raise Error('unexpected LZFSE output length')
+                        data = target.raw[:length]''')
+    compile(udif.read_text(),str(udif),'exec')
+    replace(pre,'        size = image_size(image)', '''        from unixnu import udif
+        try:
+            reader = udif.Image(image)
+        except udif.Error:
+            reader = None
+        size = reader.size if reader is not None else image_size(image)
+        print(name, size, 'UDIF' if reader is not None else 'disk', flush=True)''')
+    replace(pre,'for block in disk_blocks(image, size):', 'for block in (reader.blocks() if reader is not None else disk_blocks(image, size)):')
+    replace(pre,'    cmd_defconfig(Context(config_args))', '''    stage = os.environ['LIUQIN_STAGE']
+    assert stage in ('deps','OS','SystemOS','App')
+    if stage == 'deps':
+        cmd_defconfig(Context(config_args))''')
+    replace(pre,"    prepare(ctx, ['kernel'])", '''    if stage == 'deps':
+        prepare(ctx, ['kernel'])
+    else:
+        assert ctx.tree.is_dir() and ctx.config_path.is_file()''')
+    replace(pre,"    policies = ctx.work / 'policies'", '''    if stage == 'deps':
+        return
+    policies = ctx.work / 'policies' '''.rstrip())
+    replace(pre,"        image = source.disk_image(window['component'])", '''        if name != stage:
+            continue
+        print('Expanding', name, flush=True)
+        image = source.disk_image(window['component'])''')
+    replace(mac,'  python3 "$PROJ/overlay/inputs030.py" metadata', '''  if [ "$LIUQIN_STAGE" != App ]; then return 0; fi
+  python3 "$PROJ/overlay/inputs030.py" metadata''')
     compile(pre.read_text(),str(pre),'exec')
     replace(cli,'    if builds_kernel:\n        with toolchain.environment(ctx):',"""    phase = __import__('os').environ.get('LIUQIN_PHASE')
     if builds_kernel and phase == 'finish':

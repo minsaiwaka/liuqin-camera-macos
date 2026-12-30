@@ -91,9 +91,33 @@ jobs:
         run: |
           bash device/scripts/build-mac.sh images
           df -h .
-      - name: Generate verified root metadata
+      - name: Resolve pinned kernel sources and assemble tree
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_HTTP_LOW_SPEED_LIMIT: "100"
+          GIT_HTTP_LOW_SPEED_TIME: "90"
         run: |
-          LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
+          set -eo pipefail
+          xcrun --sdk macosx clang -O2 -dynamiclib -x c - -lcompression -o "$RUNNER_TEMP/reader.dylib" <<'SOURCE'
+          #include <stdint.h>
+          #include <stddef.h>
+          #include <compression.h>
+          size_t decode_lzfse(uint8_t *p, size_t n, const uint8_t *q, size_t m) {
+              return compression_decode_buffer(p, n, q, m, NULL, COMPRESSION_LZFSE);
+          }
+          SOURCE
+          echo "LIUQIN_DECODER=$RUNNER_TEMP/reader.dylib" >> "$GITHUB_ENV"
+          LIUQIN_STAGE=deps LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
+          test -s "$PAD_WORK/.config"
+          test -s "$PAD_WORK/runtime/data.dbr"
+          df -h .
+      - name: Expand and verify OS
+        run: LIUQIN_STAGE=OS LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
+      - name: Expand and verify SystemOS
+        run: LIUQIN_STAGE=SystemOS LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
+      - name: Expand and verify App and compare all six digests
+        run: |
+          LIUQIN_STAGE=App LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
           df -h .
       - name: Compile XNU and prelink the 8 GB kernel
         run: |
