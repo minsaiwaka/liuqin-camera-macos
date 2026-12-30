@@ -1,0 +1,78 @@
+diff --git a/scripts/check-low-memory.py b/scripts/check-low-memory.py
+index 1e676e9..bda6801 100644
+--- a/scripts/check-low-memory.py
++++ b/scripts/check-low-memory.py
+@@ -50,9 +50,10 @@ def handed_out():
+ 
+ def main():
+     ranges, errors, used = handed_out(), [], set()
+-    if not ranges and RAM == '8':      # its memory map keeps all of the low bank
+-        print('no memory below 4 GiB is handed out')
+-        return
++    if RAM == '8':
++        if ranges != [(0xE5700000,0xE8800000),(0xF1400000,0xF8000000)]:
++            sys.exit(f'unexpected 8 GB + 256 GB map: {ranges!r}')
++    exceptions = {} if RAM == '8' else NOT_BUFFERS
+     if not ranges:
+         sys.exit('no memory below 4 GiB is handed out: the memory map or board.toml was not understood')
+     for folder in SOURCES:
+@@ -65,12 +66,12 @@ def main():
+                 value = int(match[1], 16)
+                 if value & 0xfff or not any(low <= value < high for low, high in ranges):
+                     continue
+-                if (name, value) in NOT_BUFFERS:
++                if (name, value) in exceptions:
+                     used.add((name, value))
+                     continue
+                 line = text.count('\n', 0, match.start()) + 1
+                 errors.append(f'{name}:{line}: {value:#x} is memory the kernel hands out')
+-    errors += [f'{name}: {value:#x} is no longer there; take it off the list' for name, value in sorted(set(NOT_BUFFERS) - used)]
++    errors += [f'{name}: {value:#x} is no longer there; take it off the list' for name, value in sorted(set(exceptions) - used)]
+     print('handed out below 4 GiB: ' + ', '.join(f'{low:#x}-{high:#x}' for low, high in ranges) +
+           f' ({sum(high - low for low, high in ranges) >> 20} MiB)')
+     if errors:
+diff --git a/variants/8gb/MemoryMapLib.c b/variants/8gb/MemoryMapLib.c
+index 87db1df..7f8fc08 100644
+--- a/variants/8gb/MemoryMapLib.c
++++ b/variants/8gb/MemoryMapLib.c
+@@ -15,6 +15,9 @@ EFI_MEMORY_REGION_DESCRIPTOR
+ gMemoryDescriptor[] = {
+   // Name,                Address,     Length,      HobOption, ResourceType, ResourceAttribute, MemoryType, ArmAttribute
+ 
++  // Tianma 8+256 only. The 26 MiB run ends 1 MiB before the DarwinFlush fault.
++  // The only low conventional ranges offered to XNU are HLOS Low and HLOS High.
++  // Preserve PIL, OEM VM, MTE, the display, trusted memory and the top 128 MiB.
+   // Low DDR Regions (0x80000000 .. 0x100000000)
+   {"HYP",                 0x80000000,  0x00600000,  AddMem,    MEM_RES,      SYS_MEM_CAP,       Reserv,     NS_DEVICE},
+   {"DT BLOB",             0x80600000,  0x00040000,  AddMem,    MEM_RES,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+@@ -41,23 +44,21 @@ gMemoryDescriptor[] = {
+   {"OEM VM",              0xBB000000,  0x05000000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+   {"MTE Reserved",        0xC0000000,  0x20000000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+   {"VM PIL",              0xE0000000,  0x05700000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
++  {"HLOS Low",            0xE5700000,  0x03100000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+   {"TZ STATS",            0xE8800000,  0x01000000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+   {"QTEE",                0xE9B00000,  0x00500000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
+   {"TZApps Reserved",     0xEA000000,  0x07400000,  AddMem,    MEM_RES,      UNCACHEABLE,       Reserv,     UNCACHED_UNBUFFERED_XN},
++  {"HLOS High",           0xF1400000,  0x06C00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+   {"Audio DMA",           0xF8000000,  0x00100000,  AddMem,    MEM_RES,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+   {"DXE Heap",            0xF8100000,  0x07B00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+ 
+-  // High DRAM (8 GB): 0x800000000..0x980000000. HyperOS 3 (OS3.0.7.0.VMYCNXM) omits
+-  // 0x837500000..0x837B00000 from its memory node. Keep the enclosing 8 MiB reserved.
+-  // DarwinFlush also aborted at 0x839700000 on an 8 GB + 128 GB CSOT tablet. It booted
+-  // with both remaining runs before High Main reserved (51 + 30 MiB). Only High Middle
+-  // has a confirmed fault. See the community test in reports/ram-starts.md.
++  // 8 GiB / 256 GB Tianma. Restrict the upper bank to the intersection
++  // of the live 256 GB FDT and the Tianma 8 GB UEFI layout; keep the OS3
++  // exclusion and last MiB. Never allocate the model-dependent islands.
+   {"DRAM High Low",       0x800000000, 0x37400000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+   {"HYP Reserved OS3",    0x837400000, 0x00800000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"DRAM High Middle",    0x837C00000, 0x03300000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"DRAM Gap A",          0x83AF00000, 0x00600000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"DRAM High Low2",      0x83B500000, 0x01E00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+-  {"DRAM Gap B",          0x83D300000, 0x02D00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
++  {"DRAM High Middle",    0x837C00000, 0x01A00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
++  {"HYP Reserved",        0x839600000, 0x06A00000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+   {"DRAM High Main",      0x840000000, 0x13FF00000, AddMem,    SYS_MEM,      SYS_MEM_CAP,       Conv,       WRITE_BACK_XN},
+   {"DRAM Top Reserved",   0x97FF00000, 0x00100000,  AddMem,    SYS_MEM,      SYS_MEM_CAP,       Reserv,     WRITE_BACK_XN},
+ 
