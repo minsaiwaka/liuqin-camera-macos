@@ -47,7 +47,7 @@ public:
     ~Capture(){drain();}
     // Probe once before publication on the serialized provider worker.
     // This reads the chip ID, then powers down. No DMA or mode writes.
-    uint32_t probe();
+    uint32_t probe(uint32_t requested=3);
     LQHardware info()const;
     Result start(const void *client,const LQRequest& request,LQHandle& handle);
     Result complete(const LQLease& ticket,uint64_t hostTicks,uint32_t produced);

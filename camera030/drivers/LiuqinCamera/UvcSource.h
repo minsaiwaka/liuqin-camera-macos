@@ -35,7 +35,7 @@ class UvcSource final {
     bool online()const;
 public:
     UvcSource(CameraReservation,ArmSmmu4KIo);
-    unsigned identify();
+    unsigned identify(unsigned lens,const char *&stage);
     bool start(unsigned);
     bool frame(unsigned,uint8_t *,size_t,uint64_t *,unsigned);
     bool finish();

@@ -87,14 +87,28 @@ struct BoardClaim {
 // its own voter. The Adreno CN0 enable stays asserted. No writes to
 // the USB supplies and no release-to-zero of a shared BCM/ARC.
 struct BoardFloor {
-    CameraVotes held;
-    bool valid,stalled;
+    CameraVotes held{};
+    bool valid=false,stalled=false;
     static unsigned greater(unsigned a,unsigned b){return a>b?a:b;}
     static unsigned bandwidth(unsigned a,unsigned b){
         return 0x60000000u|(greater((a>>14)&16383,(b>>14)&16383)<<14)|greater(a&16383,b&16383);
     }
+    // Only before the first streaming reservation. The CCI client does
+    // not own, inspect or change USB PHY rails, video BCMs or DMA routes.
+    template<class Write> bool control(const CameraVotes& v,Write write){
+        if(valid||stalled||!v.mxc.addr||!v.mmcx.addr||!v.cn0.addr||
+           !v.mxc.value||!v.mmcx.value||!v.cn0.value)return false;
+        const VotePair req[]={v.mxc,v.mmcx,v.cn0};
+        for(auto p:req)if(!write(p.addr,p.value)){stalled=true;return false;}
+        held=v;
+        return true;
+    }
     template<class Write> bool acquire(CameraVotes plan,const UsbProof& usb,PowerReceipt& r,Write write){
         if(stalled||!usb.valid()||usb.phy!=plan.phy||usb.pll!=plan.pll||usb.xo!=plan.xo)return false;
+        if(!valid&&held.cn0.addr&&
+           (held.mxc.addr!=plan.mxc.addr||held.mmcx.addr!=plan.mmcx.addr||
+            held.cn0.addr!=plan.cn0.addr||held.mxc.value>plan.mxc.value||
+            held.mmcx.value>plan.mmcx.value||(plan.cn0.value&held.cn0.value)!=held.cn0.value))return false;
         if(valid){
             if(held.mm0.addr!=plan.mm0.addr||held.mm1.addr!=plan.mm1.addr||held.cn0.addr!=plan.cn0.addr||
                held.mxc.addr!=plan.mxc.addr||held.mmcx.addr!=plan.mmcx.addr||

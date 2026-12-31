@@ -32,13 +32,14 @@ struct BoardOps {
 };
 class Board final {
     BoardOps ops;
+    const unsigned cciRate;
     const Pins *pins=nullptr;
     bool bob=false, bad=false;
     bool reserve(const Route &,unsigned *);
     bool change(const Route &,Resource,bool);
     void restore(const Route &);
 public:
-    explicit Board(BoardOps platform):ops(platform){}
+    explicit Board(BoardOps platform,unsigned rate=CCIClock):ops(platform),cciRate(rate){}
     Board(const Board&)=delete;
     Board& operator=(const Board&)=delete;
     Platform platform();

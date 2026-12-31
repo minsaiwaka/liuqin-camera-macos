@@ -156,8 +156,8 @@ public:
            !io.read||!io.write||!io.delay)return PowerStatus::Invalid;
         if(!clocks())return PowerStatus::Clocks;
         if(!idle(read(titan))||!childrenOff())return PowerStatus::Busy;
-        if(target==PowerTarget::Control)return acquire(0);
         auto result=acquireForCapture(0);
+        if(target==PowerTarget::Control)return result;
         if(result==PowerStatus::Ok)result=acquireForCapture(1);
         return result;
     }

@@ -51,12 +51,12 @@ struct CameraVotes {
         }
         return seen==1;
     }
-    static bool plan(const uint8_t *db,size_t len,CameraVotes& out){
+    static bool plan(const uint8_t *db,size_t len,CameraVotes& out,bool identifyOnly=false){
         out={};
         QcomRpmhResource r[7]={};
         const char *names[]={"mmcx.lvl","mxc.lvl","CN0","MM0","MM1","ldob5","ldoc10"};
         if(!db||len<144||len>0x20000)return false;
-        for(unsigned i=0;i<7;i++){
+        for(unsigned i=0;i<(identifyOnly?3u:7u);i++){
             const unsigned type=i<2?3:i<5?5:4;
             if(!lookup(db,len,names[i],type,r[i]))return false;
             const auto a=r[i].address;
@@ -68,12 +68,13 @@ struct CameraVotes {
         // Supply addresses are cross-checked with the shared rail owner.
         // Do not reprogram or withdraw the votes used by USB and display.
         v.mmcxCount=r[0].level_count;v.mxcCount=r[1].level_count;
+        v.cn0={r[2].address,0x60004001u};
+        if(identifyOnly){out=v;return true;}
         v.phy=r[5].address;v.pll=r[6].address;
         QcomRpmhResource xo{};
         if(qcom_cmd_db_find(db,len,"xo.lvl",&xo)||((xo.address>>16)&7)!=3||
            (xo.address&3)||xo.address==v.mxc.addr||xo.address==v.mmcx.addr)return false;
         v.xo=xo.address;
-        v.cn0={r[2].address,0x60004001u};
         v.mm1={r[4].address,0x60000001u};
         if(r[3].level_count<3)return false;
         const auto unit=uint32_t(r[3].levels[0])|(uint32_t(r[3].levels[1])<<16);

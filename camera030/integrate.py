@@ -104,7 +104,7 @@ extern "C" bool liuqin_camera_bank_reserved(unsigned);""")
     before,part=record.read_text().split('id = "packaging"',1)
     for k,v in (
         ('paths',[USB,'drivers/LiuqinCamera/**','scripts/build-sheng-uvc.py','scripts/usb-uvc-26C5035r.json','package/LegacyDisplayProbe.cpp']),
-        ('findings',['Local 8 GB Tianma camera build adds the 19 arm64e camera objects, the standard UVC transport and the SM8475 USB supply acknowledgements, camera votes and DMA allocator to the force-loaded board archive.']),
+        ('findings',['CCI reads each sensor ID on TCXO and Titan before any streaming lease. The selected UVC port acquires IFE, clock and DMA resources when opened.','Local 8 GB Tianma camera build adds the 19 arm64e camera objects, the standard UVC transport and the SM8475 USB supply acknowledgements, camera votes and DMA allocator to the force-loaded board archive.']),
         ('limits',['Board power and IOMMU reservations, physical frames, sleep and application access need hardware verification.'])):
         part=part.replace(k+' = [',k+' = ['+', '.join(json.dumps(i) for i in v)+', ',1)
     record.write_text(before+'id = "packaging"'+part)

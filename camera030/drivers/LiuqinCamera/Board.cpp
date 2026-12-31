@@ -11,7 +11,7 @@ bool Board::reserve(const Route& r,unsigned *frequency){
         return false;
     if(!ops.reserve(ops.context,r,set,frequency))return false;
     pins=&set;
-    if(*frequency!=CCIClock){restore(r);return false;}
+    if((cciRate!=CCIClock&&cciRate!=SensorClock)||*frequency!=cciRate){restore(r);return false;}
     return true;
 }
 bool Board::change(const Route& r,Resource id,bool on){

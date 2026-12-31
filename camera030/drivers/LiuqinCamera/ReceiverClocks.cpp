@@ -64,7 +64,7 @@ bool Sm8475::receiverReady()const{
     return true;
 }
 bool Sm8475::claimReceiver(const Route& r,const ReceiverGrant& g){
-    if(unsafe||receiver||active||size||!io.delay||!io.write||!g.exclusive||!g.drained||
+    if(controlOnly||unsafe||receiver||active||size||!io.delay||!io.write||!g.exclusive||!g.drained||
        g.ahbAvg<vote||g.ahbPeak<g.ahbAvg||g.hfAvg<vote||g.hfPeak<g.hfAvg||
        r.sensor.master>1||r.sensor.controller||r.csi!=2u+r.sensor.master||r.lanes!=4||
        r.linkHz!=(r.sensor.master?Main:Selfie).linkHz||!roots(g.ifeHz,!g.ownsHfBranch))return false;

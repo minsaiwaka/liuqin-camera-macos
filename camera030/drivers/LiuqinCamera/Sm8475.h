@@ -42,6 +42,7 @@ constexpr bool matchesIfePll(unsigned hz,unsigned l,unsigned alpha){
 }
 class Sm8475 final {
     Registers io;
+    const bool controlOnly;
     const Pins *active=nullptr;
     struct Saved {Window reg; unsigned off; uint32_t mask,old; bool update;};
     Saved undo[24]={};
@@ -60,7 +61,7 @@ class Sm8475 final {
     bool output(unsigned,bool);
     bool mclk(unsigned,unsigned,bool);
 public:
-    explicit Sm8475(Registers access):io(access){}
+    explicit Sm8475(Registers access,bool identifyOnly=false):io(access),controlOnly(identifyOnly){}
     Sm8475(const Sm8475&)=delete;
     Sm8475& operator=(const Sm8475&)=delete;
     Stage status()const{return fault;}

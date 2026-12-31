@@ -6,10 +6,10 @@ uint32_t Capture::candidates()const{
     const bool ready=!quarantined&&rx.probed&&rx.prepare&&rx.queue&&rx.retire;
     return ready?rx.probed(rx.context)&3u:0u;
 }
-uint32_t Capture::probe(){
+uint32_t Capture::probe(uint32_t requested){
     if(owner)return 0;
     detected=0;
-    const uint32_t mask=candidates();
+    const uint32_t mask=candidates()&requested;
     for(unsigned i=0;i<2;++i){
         if(!(mask&(1u<<i)))continue;
         const bool matched=sensor.open(i==LQFront?Lens::Front:Lens::Rear);

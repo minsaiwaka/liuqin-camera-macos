@@ -22,10 +22,16 @@ Stage Sm8475::inspect()const{
     if((titan&0x80000001u)!=0x80000000u)return Stage::Titan;
     // 19.2 MHz * (62 + 0.5), PLL0 even postdivider /2. No cold PLL
     // programming without a verified power-domain and bandwidth handoff.
-    const auto pll=get(W::Cam,0);
-    if(pll==~0u||!(pll&(1u<<31))||(get(W::Cam,0x10)&0xffff)!=62||
-       (get(W::Cam,0x14)&0xffff)!=0x8000||((get(W::Cam,0x18)>>10)&15)!=1)
-        return Stage::Source;
+    if(!controlOnly){
+        const auto pll=get(W::Cam,0);
+        if(pll==~0u||!(pll&(1u<<31))||(get(W::Cam,0x10)&0xffff)!=62||
+           (get(W::Cam,0x14)&0xffff)!=0x8000||((get(W::Cam,0x18)>>10)&15)!=1)
+            return Stage::Source;
+    }else{
+        // CCI reads use the TCXO entries of the three SM8450 RCG tables.
+        // Do not borrow a running receiver's AXI or AHB clocks.
+        if((get(W::Cam,axi)|get(W::Cam,ahb))&1)return Stage::Occupied;
+    }
     if((get(W::Cam,cci)|get(W::Cam,mclk2)|get(W::Cam,mclk5))&1)return Stage::Occupied;
     return Stage::Ok;
 }
@@ -77,13 +83,14 @@ bool Sm8475::claim(const Pins& p,unsigned *rate){
     if(fault!=Stage::Ok)return false;
     active=&p;
     // Check the clock roots against the board rates. HID field is 2*div-1.
-    if(!gate(axi,0x13194,0x203)||!gate(ahb,0x10034,0x20e)||!gate(cci,0x1312c,0x21f)||
+    if(!gate(axi,0x13194,controlOnly?1:0x203)||!gate(ahb,0x10034,controlOnly?1:0x20e)||
+       !gate(cci,0x1312c,controlOnly?1:0x21f)||
        !keep(W::Cci,0xc04,~0u)||!pin(p.reset,out,true)||!pin(p.dvdd,out,true)||
        !pin(p.avdd,out,true)||!pin(p.cciPinA,7,false)||!pin(p.cciPinB,7,false)||
        !pin(p.mclk,0x44,false)){
         drop();return false;
     }
-    *rate=CCIClock;
+    *rate=controlOnly?SensorClock:CCIClock;
     return true;
 }
 bool Sm8475::output(unsigned gpio,bool high){
@@ -129,6 +136,6 @@ BoardOps Sm8475::hardware(){
         [](void *x,unsigned off){return static_cast<Sm8475*>(x)->get(W::Cci,off);},
         [](void *x,unsigned off,uint32_t val){static_cast<Sm8475*>(x)->put(W::Cci,off,val);},
         [](void *x,unsigned us){auto &s=*static_cast<Sm8475*>(x);s.io.delay(s.io.ctx,us);},
-        [](void *x,const Route& r){auto &s=*static_cast<Sm8475*>(x);return s.io.ready(s.io.ctx,r);}};
+        [](void *x,const Route& r){auto &s=*static_cast<Sm8475*>(x);return !s.controlOnly&&s.io.ready(s.io.ctx,r);}};
 }
 } // namespace liuqin_camera

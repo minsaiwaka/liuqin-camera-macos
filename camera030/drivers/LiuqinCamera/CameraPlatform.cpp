@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "BoardResources.h"
+#include "CameraDiscovery.h"
 #include "MapApps.h"
 #include "Sm8475Resources.h"
 #include "UvcSource.h"
@@ -26,6 +27,7 @@ UvcSource *stream;
 #include "Sm8475Owner.h"
 namespace {
 unsigned active=2;
+const char *openStage="idle";
 bool offline;
 struct Owner {
     SharedPower power;
@@ -68,20 +70,61 @@ bool releaseBoard(void *p){
     b.bound=false;
     return true;
 }
-bool acquireBoard(void *p,CameraPool& pool,uint32_t asids[8]){
-    auto &b=*static_cast<Owner *>(p);
-    if(b.held.epoch||b.bound||b.lost||!apps||!apps->words||!sm8550_apps_smmu_lock||
-       !sm8550_apps_smmu_unlock)return false;
+bool readPlan(CameraVotes& plan,bool identifyOnly){
     hardware::Map cmd;
     constexpr unsigned size=0x20000;
     if(!cmd.bind({0x80860000,size}))return false;
     auto *db=static_cast<uint8_t*>(IOMallocData(size));
     if(!db)return false;
     for(unsigned i=0;i<size;i+=4){auto value=cmd.read(i);memcpy(db+i,&value,4);}
-    CameraVotes plan{};
-    const bool match=CameraVotes::plan(db,size,plan);
+    const bool match=CameraVotes::plan(db,size,plan,identifyOnly);
     IOFreeData(db,size);
     if(!match)return false;
+    return true;
+}
+// The CCI client only needs Titan, the three TCXO clock branches and
+// sensor power. DMA, receiver clocks and shared USB rails belong to open.
+bool discover(Discovery& result){
+    if(offline||sleeping||stream||owner.lost||owner.held.epoch||platform.epoch||
+       platform.quarantined||!sm8550_apps_smmu_lock||!sm8550_apps_smmu_unlock)
+        return result.fail("owner");
+    hardware::Device<4> dev;
+    for(unsigned i=0;i<4;i++)
+        if(!dev.mm[i].bind(ranges[i]))return result.fail("map",i);
+    if(!dev.resources())return result.fail("rails");
+    CameraVotes plan{};
+    if(!readPlan(plan,true))return result.fail("control-db");
+    {
+        AppsSmmuLock guard;
+        if(!guard.ready())return result.fail("power-lock");
+        auto idle=[&](){
+            return (dev.mm[0].read(0x10)&0x80000003u)==0x80000000u&&
+                   (dev.mm[0].read(0x18)&0x80000001u)==0x80000000u;
+        };
+        if(!idle())return result.fail("axi-busy");
+        unsigned index=0;
+        if(!platform.floor.control(plan,[&](unsigned addr,unsigned data){
+            ++index;
+            return idle()&&RscAck::send(dev.rsc,[](unsigned us){IODelay(us);},addr,data);
+        }))return result.fail("control-vote",index);
+    }
+    // Sensor rail callbacks take their own short APPS lock; never nest it.
+    const bool ok=result.scan(dev.io());
+    if(!result.safe||dev.failed){
+        offline=true;
+        result.mask=0;
+        return false;
+    }
+    return ok;
+}
+bool acquireBoard(void *p,CameraPool& pool,uint32_t asids[8]){
+    auto &b=*static_cast<Owner *>(p);
+    if(b.held.epoch||b.bound||b.lost||!apps||!apps->words||!sm8550_apps_smmu_lock||
+       !sm8550_apps_smmu_unlock)return false;
+    openStage="stream-db";
+    CameraVotes plan{};
+    if(!readPlan(plan,false))return false;
+    openStage="board-grant";
     PowerReceipt receipt{};
     if(!b.power.hold(b.power.context,plan,receipt))return false;
     b.held=receipt;
@@ -112,10 +155,16 @@ bool release(){
     if(!board.release(board.context)){offline=true;return false;}
     return true;
 }
-// Grant the shared IFE exclusively for the active stream (or ID-only probe).
+// Grant the shared IFE exclusively for the active stream.
 // Sleep and power changes must honor this grant until release returns true.
-unsigned acquire(){
-    if(offline||stream||!apps||IOMapper::gSystem)return 0;
+unsigned acquire(unsigned lens){
+    openStage="mapper";
+    if(offline||stream||IOMapper::gSystem)return 0;
+    if(!apps){
+        auto *mapped=new(storage) hardware::Map;
+        if(!mapped->bind(appsWindow)){mapped->~Map();return 0;}
+        apps=mapped;
+    }
     CameraPool p{};
     uint32_t asids[8]{};
     if(!board.allocate(board.context,p,asids))return 0;
@@ -127,10 +176,11 @@ unsigned acquire(){
         release();return 0;
     }
     auto io=appsIo(*apps);
+    openStage="dma-routes";
     const auto res=assignCamera(p,io);
     if(res.routes!=3){release();return 0;}
     stream=new(slot) UvcSource(res,io);
-    return stream->identify();
+    return stream->identify(lens,openStage);
 }
 IOReturn sleepEvent(void *,void *,UInt32 event,IOService *,void *,vm_size_t){
     if(event==kIOMessageSystemWillSleep){
@@ -152,16 +202,24 @@ void initialize(void *,wait_result_t){
         if(n>=18&&notifier&&__atomic_load_n(&usbState,__ATOMIC_ACQUIRE))break;
         IOSleep(250);
     }
+    Discovery result{};
     if(notifier){
         Session gate;
-        apps=new(storage) hardware::Map;
-        if(!sleeping&&apps->bind(appsWindow)){
-            const unsigned mask=acquire();
-            if(stream&&release()&&mask)__atomic_store_n(&inventory,mask,__ATOMIC_RELEASE);
-        }
+        if(discover(result))__atomic_store_n(&inventory,result.mask,__ATOMIC_RELEASE);
+    }else result.fail(cameraGate?"pm":"lock");
+    char summary[160];
+    const auto& a=result.lens[0];
+    const auto& b=result.lens[1];
+    snprintf(summary,sizeof summary,
+        "stage=%s code=%u front=%u/%u/%u rear=%u/%u/%u usb=%u",
+        result.stage,result.code,unsigned(a.read),a.error,a.hardware,
+        unsigned(b.read),b.error,b.hardware,__atomic_load_n(&usbState,__ATOMIC_ACQUIRE));
+    if(auto *root=IOService::getPMRootDomain()){
+        root->setProperty("LiuqinCamera",summary);
+        root->setProperty("LiuqinCameraMask",uint64_t(liuqin_uvc_probed()),32);
     }
+    IOLog("liuqin UVC: identified mask=%u %s\n",liuqin_uvc_probed(),summary);
     if(liuqin_uvc_probed())sheng_uvc_start();
-    IOLog("liuqin UVC: identified mask=%u\n",liuqin_uvc_probed());
     thread_terminate(current_thread());
 }
 void schedule(){
@@ -201,7 +259,12 @@ extern "C" bool liuqin_uvc_start(uint32_t lens){
     if(!liuqin_uvc_probed())return false;
     Session gate;
     if(sleeping||lens>LQRear||stream||!(liuqin_uvc_probed()&(1u<<lens)))return false;
-    if((acquire()&(1u<<lens))&&stream->start(lens)){active=lens;return true;}
+    if(acquire(lens)&(1u<<lens)){
+        openStage="receiver-start";
+        if(stream->start(lens)){active=lens;return true;}
+    }
+    if(auto *root=IOService::getPMRootDomain())root->setProperty("LiuqinCameraOpen",openStage);
+    IOLog("liuqin UVC: open lens=%u stage=%s usb=%u\n",lens,openStage,__atomic_load_n(&usbState,__ATOMIC_ACQUIRE));
     if(stream)release();
     return false;
 }

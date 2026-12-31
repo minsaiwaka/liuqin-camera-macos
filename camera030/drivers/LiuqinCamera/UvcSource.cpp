@@ -18,16 +18,25 @@ bool UvcSource::online()const{
     return !finished&&!dirty&&!dev.failed&&!iommu.quarantined()&&!memory.quarantined()&&
         chip.safe()&&res.online(res.owner);
 }
-unsigned UvcSource::identify(){
+unsigned UvcSource::identify(unsigned lens,const char *&stage){
+    stage="domain";
+    if(lens>LQRear)return 0;
     auto d=iommu.domain();
     if(!online()||d.available(d.ctx)!=3||!res.drained(res.owner))return 0;
+    stage="receiver-map";
     for(unsigned i=0;i<unsigned(Window::Count);i++)if(!dev.mm[i].bind(ranges[i]))return 0;
     if(!dev.resources())return 0;
+    stage="control-clock";
     auto status=control.begin(res.ownsColdPower?ControlAccess::Exclusive:ControlAccess::Observe);
     if(status!=ControlResult::Ok){dirty=status==ControlResult::Unsafe;return 0;}
-    if(!online()||power.begin(res.ownsColdPower?PowerTarget::Capture:PowerTarget::Observe)!=PowerStatus::Ok||
-       !online()||!pll.begin(res.standbyPlls,res.votes.ifeHz,res.rateControl)||chip.inspect()!=Stage::Ok||!online())return 0;
-    const auto mask=capture.probe();
+    stage="ife-power";
+    if(!online()||power.begin(res.ownsColdPower?PowerTarget::Capture:PowerTarget::Observe)!=PowerStatus::Ok)return 0;
+    stage="ife-pll";
+    if(!online()||!pll.begin(res.standbyPlls,res.votes.ifeHz,res.rateControl))return 0;
+    stage="sensor-roots";
+    if(chip.inspect()!=Stage::Ok||!online())return 0;
+    stage="sensor-id";
+    const auto mask=capture.probe(1u<<lens);
     return online()?mask:0u;
 }
 bool UvcSource::start(unsigned lens){
