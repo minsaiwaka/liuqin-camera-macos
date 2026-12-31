@@ -5,14 +5,14 @@ on:
       component:
         description: Component
         type: choice
-        options: [kernel, firmware]
+        options: [kernel, firmware, xcode]
         default: kernel
 permissions:
   contents: read
 concurrency: liuqin-camera-usb-kernel-${{ github.sha }}
 jobs:
   pack:
-    if: inputs.component == 'kernel' && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/integrate-liuqin-030'
+    if: (inputs.component == 'kernel' || inputs.component == 'xcode') && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/integrate-liuqin-030'
     runs-on: macos-26-intel
     timeout-minutes: 150
     env:
@@ -123,11 +123,13 @@ jobs:
           LIUQIN_STAGE=App LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
           df -h .
       - name: Compile XNU and prelink Tianma with both UVC cameras
+        if: inputs.component == 'kernel'
         run: |
           set -euo pipefail
           LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.3.0
           PATH="$PWD/tools/env/bin:$PATH" tools/env/bin/python3 overlay/checkpoint030.py save
       - name: Encrypt the verified kernel delta and manifest
+        if: inputs.component == 'kernel'
         run: |
           set -euo pipefail
           export PATH="$PWD/tools/env/bin:$PATH"
@@ -135,10 +137,37 @@ jobs:
           openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/kernel.tar" -out "$RUNNER_TEMP/kernel.cms" -recip overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
           test -s "$RUNNER_TEMP/kernel.cms"
       - name: Return encrypted build
+        if: inputs.component == 'kernel'
         uses: actions/upload-artifact@v4
         with:
           name: kernel-cms
           path: ${{ runner.temp }}/kernel.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Export verified OS, SystemOS and App records for local Xcode relinking
+        if: inputs.component == 'xcode'
+        run: |
+          set -euo pipefail
+          files=()
+          for volume in OS SystemOS App; do
+            for file in manifest.header.bin trusted-key.bin verification.json; do
+              path="$volume/$file"
+              test -s "$PAD_WORK/policies/$path"
+              test ! -L "$PAD_WORK/policies/$path"
+              test "$(stat -f%z "$PAD_WORK/policies/$path")" -lt 8192
+              files+=("$path")
+            done
+          done
+          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/policies.tar" -C "$PAD_WORK/policies" "${files[@]}"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/policies.tar" -out "$RUNNER_TEMP/policies.cms" -recip overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$RUNNER_TEMP/policies.cms"
+      - name: Return encrypted Xcode records
+        if: inputs.component == 'xcode'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode-records-cms
+          path: ${{ runner.temp }}/policies.cms
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
