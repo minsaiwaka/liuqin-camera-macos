@@ -12,7 +12,7 @@ permissions:
 concurrency: liuqin-camera-usb-kernel-${{ github.sha }}
 jobs:
   pack:
-    if: inputs.component == 'kernel' && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/fix-liuqin-0410-union'
+    if: inputs.component == 'kernel' && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/fix-liuqin-0410-aks-retry'
     runs-on: macos-26-intel
     timeout-minutes: 150
     env:
@@ -121,12 +121,13 @@ jobs:
         run: |
           LIUQIN_STAGE=App LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
           df -h .
-      - name: Build XNU with the union root, touch and power updates
+      - name: Build XNU with validated account token retries
         if: inputs.component == 'kernel'
         run: |
           set -euo pipefail
           LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.4.10
           grep -q 'liuqin_root_transition' "$PAD_WORK/tree/.cache/xnu-work/bsd/vfs/vfs_attrlist.c"
+          /usr/bin/shasum -a 256 -c <<< "c5e734b9501c8a6b93e2d1f052148eba4597adeb54719239d3b2381a72c3a800  UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreSecureToken.h"
           PATH="$PWD/tools/env/bin:$PATH" tools/env/bin/python3 overlay/checkpoint0410.py save
       - name: Encrypt the verified kernel delta and manifest
         if: inputs.component == 'kernel'

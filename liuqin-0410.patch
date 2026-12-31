@@ -209,3 +209,45 @@
          if (__atomic_exchange_n(&gWatched, 0, __ATOMIC_ACQ_REL) && self->wasUp && chargeNowMs() - self->lastRefreshMs >= kWatchMs) {
              self->lastRefreshMs = chargeNowMs();
              sheng_battmgr_refresh(&self->bm, 0);
+--- a/patches/applekeystorestate/0001-securetoken.patch
++++ b/patches/applekeystorestate/0001-securetoken.patch
+@@ -57,10 +57,10 @@
+          *out = client;
+ diff --git a/NativeKeyStoreSecureToken.h b/NativeKeyStoreSecureToken.h
+ new file mode 100644
+-index 0000000..1c02ea0
++index 0000000..8efec91
+ --- /dev/null
+ +++ b/NativeKeyStoreSecureToken.h
+-@@ -0,0 +1,1057 @@
++@@ -0,0 +1,1067 @@
+ +// SPDX-License-Identifier: BSD-2-Clause-Patent
+ +// Copyright (c) 2026, NativeKeyStoreEvents contributors. All rights reserved.
+ +//
+@@ -742,13 +742,23 @@
+ +    return ok ? kIOReturnSuccess : mismatchErr;
+ +}
+ +
+-+IOReturn fvBindAccessToken(const uint8_t devKey[SHA256_DIGEST_LENGTH], const uint8_t *unboundBlob, size_t len,
+++IOReturn fvBindAccessToken(const uint8_t devKey[SHA256_DIGEST_LENGTH], const uint8_t *tokenBlob, size_t len,
+ +                           const uint8_t kek[kFvKeyBytes], uint8_t boundOut[kFvBlobBytes])
+ +{
+++    // A repeated bind must refer to exactly the existing binding. Reuse the
+++    // authenticated bytes so a retry after an interrupted save is a no-op.
+++    // fvSetProtection has already checked the caller and verified the password.
+++    if (tokenBlob && kek && len == kFvBlobBytes && getLe32(tokenBlob + 8) == 0) {
+++        const IOReturn status = fvUnwrapAccessToken(devKey, tokenBlob, len, kek, nullptr);
+++        if (status != kIOReturnSuccess)
+++            return kAksError;
+++        memcpy(boundOut, tokenBlob, kFvBlobBytes);
+++        return status;
+++    }
+ +    uint8_t vek[kFvKeyBytes];
+-+    const IOReturn rc = fvUnwrapAccessToken(devKey, unboundBlob, len, nullptr, vek);
+++    const IOReturn rc = fvUnwrapAccessToken(devKey, tokenBlob, len, nullptr, vek);
+ +    if (rc == kIOReturnSuccess)
+-+        fvEncodeAccessToken(devKey, unboundBlob + kFvIdOff, unboundBlob + kFvKidOff, kek, vek, boundOut);
+++        fvEncodeAccessToken(devKey, tokenBlob + kFvIdOff, tokenBlob + kFvKidOff, kek, vek, boundOut);
+ +    wipe(vek, sizeof(vek));
+ +    return rc;
+ +}
