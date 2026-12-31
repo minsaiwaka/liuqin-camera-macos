@@ -97,9 +97,11 @@ def checkpoint(action,w,out,base):
         assert pol.read_bytes()==bytes.fromhex(pinned['policies'])
         assert k.read_bytes().count(bytes.fromhex(pinned['public']))==1
         assert k.read_bytes().count(b'liuqin-pen') >= 1
+        import runpy
+        camera=runpy.run_path(str(Path(__file__).parent/'camera030/attach.py'))['linked'](w/'tree',k)
         root.write_bytes(pol.read_bytes())
         subprocess.run(['zstd','-q','-6','-T2','--long=30',f'--patch-from={base}',k,'-o',delta],check=True)
-        m=dict(inputs=inputs,record={a:r[a] for a in ('candidate_sha256','adreno_abi_sha256')},delta=sha(delta),policies=sha(root))
+        m=dict(inputs=inputs,camera=camera,record={a:r[a] for a in ('candidate_sha256','adreno_abi_sha256')},delta=sha(delta),policies=sha(root))
         meta.write_text(json.dumps(m,sort_keys=True))
     m=json.loads(meta.read_text())
     assert m['inputs']==inputs and sha(root)==m['policies'] and sha(delta)==m['delta']

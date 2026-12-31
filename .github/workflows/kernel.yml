@@ -56,6 +56,9 @@ jobs:
       - name: Prepare pinned UniXNU and UEFI
         run: |
           bash device/scripts/build-mac.sh sources
+          set -euo pipefail
+          curl --fail --location --silent --show-error --retry 4 https://raw.githubusercontent.com/UniXNU/UniXNU-sheng/d08f67e108e3a123ad42b42c308fbc417da20951/scripts/usb-uvc-26C5035r.json -o "$RUNNER_TEMP/uvc.json"
+          tools/env/bin/python3 -B overlay/camera030/attach.py device "$RUNNER_TEMP/uvc.json"
           tools/env/bin/python3 device/scripts/check-low-memory.py
           tools/env/bin/python3 UniXNU/scripts/porting-record.py check --device device
           df -h .
@@ -119,7 +122,7 @@ jobs:
         run: |
           LIUQIN_STAGE=App LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
           df -h .
-      - name: Compile XNU and prelink the 8 GB kernel
+      - name: Compile XNU and prelink Tianma with both UVC cameras
         run: |
           set -euo pipefail
           LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.3.0
