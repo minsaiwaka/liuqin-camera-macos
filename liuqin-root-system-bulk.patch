@@ -1,0 +1,150 @@
+--- a/bsd/sys/vnode_internal.h
++++ b/bsd/sys/vnode_internal.h
+@@ -342,6 +342,7 @@
+ 	off_t     fv_soff;   /* Starting FS offset for this buffer */
+ 	off_t     fv_eoff;   /* Ending FS offset for this buffer */
+ 	int       fv_eofflag;/* Does fv_eoff represent EOF ? */
++	uint32_t  fv_root_system; /* Bulk root enumeration under FV_LOCK. */
+ };
+ 
+ /*
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -4117,6 +4117,60 @@
+ #define MIN_BUF_SIZE_REQUIRED  (sizeof(uint32_t) + sizeof(attribute_set_t) +\
+     sizeof(attrreference_t))
+ 
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++/*
++ * Only for the SystemOS union over the original root. The regular directory
++ * stream is de-duplicated by libc, but bulk callers receive both layers.
++ * Use XNU's own per-entry packing for this one union root. Keep state on the
++ * open directory, never globally. The lookup and mount trees are unchanged.
++ */
++enum { ROOT_SYS_NONE = 0, ROOT_SYS_SENT, ROOT_SYS_COVERED };
++
++static bool
++liuqin_upper_root(vnode_t vp)
++{
++	if (vp != rootvnode || vp == NULLVP || !(vp->v_flag & VROOT)) {
++		return false;
++	}
++	mount_t mp = vp->v_mount;
++	if (mp == NULL || !(mp->mnt_flag & MNT_UNION)) {
++		return false;
++	}
++	vnode_t below = mp->mnt_vnodecovered;
++	return below != NULLVP && (below->v_flag & VROOT) &&
++	       below->v_mount != NULL && (below->v_mount->mnt_flag & MNT_ROOTFS);
++}
++
++static bool
++liuqin_bulk_root(vnode_t vp, struct fd_vn_data *fd, uint64_t options)
++{
++	if ((options & FSOPT_LIST_SNAPSHOT) || !(vp->v_flag & VROOT)) {
++		return false;
++	}
++	return liuqin_upper_root(vp) ||
++	       (fd->fv_root_system == ROOT_SYS_COVERED &&
++	       liuqin_upper_root(rootvnode) && rootvnode->v_mount->mnt_vnodecovered == vp);
++}
++
++static bool
++liuqin_system_name(const struct direntry *dp)
++{
++	return dp->d_namlen == sizeof("System") - 1 &&
++	       memcmp(dp->d_name, "System", sizeof("System") - 1) == 0;
++}
++
++static void
++liuqin_root_transition(struct fd_vn_data *fd, vnode_t from, vnode_t to)
++{
++	if (fd->fv_root_system == ROOT_SYS_SENT && liuqin_upper_root(from) &&
++	    from->v_mount->mnt_vnodecovered == to) {
++		fd->fv_root_system = ROOT_SYS_COVERED;
++	} else {
++		fd->fv_root_system = ROOT_SYS_NONE;
++	}
++}
++#endif
++
+ /*
+  * Read directory entries and get attributes filled in for each directory
+  */
+@@ -4185,6 +4239,16 @@
+ 			continue;
+ 		}
+ 
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++		bool system_entry = liuqin_bulk_root(dvp, fvd, options) &&
++		    liuqin_system_name(dp);
++		if (system_entry && fvd->fv_root_system == ROOT_SYS_COVERED &&
++		    dvp != rootvnode) {
++			direntry_done(fvd);
++			continue;
++		}
++#endif
++
+ 		/*
+ 		 * try to deal with not-null terminated filenames.
+ 		 */
+@@ -4241,6 +4305,9 @@
+ 		nameidone(&nd);
+ 
+ 		if (error) {
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++			system_entry = false;
++#endif
+ 			get_error_attributes(vp, alp, options,
+ 			    CAST_USER_ADDR_T(kern_attr_buf),
+ 			    kern_attr_buf_siz, error, (caddr_t)name_buffer,
+@@ -4318,6 +4385,11 @@
+ 		 * At this point, the directory entry has been consumed, proceed
+ 		 * to the next one.
+ 		 */
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++		if (system_entry && liuqin_upper_root(dvp)) {
++			fvd->fv_root_system = ROOT_SYS_SENT;
++		}
++#endif
+ 		(*count)++;
+ 		direntry_done(fvd);
+ 	}
+@@ -4476,6 +4548,14 @@
+ 
+ 	FV_LOCK(fvdata);
+ 
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++	/* A new pass starts before unionread. A lower-layer retry after
++	 * ERANGE also has offset zero, but must keep the upper result. */
++	if (!(options & FSOPT_LIST_SNAPSHOT) && !fp->fp_glob->fg_offset &&
++	    (dvp == rootvnode || fvdata->fv_offset != 0)) {
++		fvdata->fv_root_system = ROOT_SYS_NONE;
++	}
++#endif
+ #if CONFIG_UNION_MOUNTS
+ unionread:
+ #endif
+@@ -4507,7 +4587,11 @@
+ 	 * object type, if the caller has not requested ATTR_CMN_OBJTYPE, fall
+ 	 * back to the default implementation.
+ 	 */
+-	if ((al.commonattr &
++	if (
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++	    liuqin_bulk_root(dvp, fvdata, options) ||
++#endif
++	    (al.commonattr &
+ 	    (ATTR_CMN_UUID | ATTR_CMN_GRPUUID | ATTR_CMN_EXTENDED_SECURITY)) ||
+ 	    !(al.commonattr & ATTR_CMN_OBJTYPE)) {
+ 		error = ENOTSUP;
+@@ -4602,6 +4686,9 @@
+ 				union_error = vnode_ref_ext(uvp, fp->fp_glob->fg_flag & O_EVTONLY, 0);
+ 			}
+ 			if (!union_error) {
++#if XNU_TARGET_OS_OSX && CONFIG_UNION_MOUNTS
++				liuqin_root_transition(fvdata, dvp, uvp);
++#endif
+ 				fp_set_data(fp, uvp);
+ 				fp->fp_glob->fg_offset = 0;
+ 				vnode_rele_internal(dvp, fp->fp_glob->fg_flag & O_EVTONLY, 0, 0);

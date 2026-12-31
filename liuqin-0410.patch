@@ -1,0 +1,211 @@
+--- a/scripts/build-mac.sh
++++ b/scripts/build-mac.sh
+@@ -50,13 +50,23 @@
+ }
+ 
+ tools() {
+-  [ "$(uname -m)" = arm64 ] || die "a Mac with Apple silicon is needed"
++  local host arch mamba
++  host=$(uname -m)
++  case "$host" in
++    arm64) arch=aarch64; mamba=osx-arm64 ;;
++    x86_64) arch=x86_64; mamba=osx-64 ;;
++    *) die "unsupported build host $host" ;;
++  esac
++  # Build tools run on the host. The device code, including Metal, remains arm64e.
++  mkdir -p "$T"
++  xcrun --sdk macosx clang -target arm64e-apple-macos26.0 -x c -c /dev/null -o "$T/check-arm.o" || die "missing arm64e compiler"
++  xcrun lipo -archs "$T/check-arm.o" | grep -qw arm64e || die "wrong compiler target"
+   [ -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform" ] || die "Xcode itself is needed, not only the command line tools; set DEVELOPER_DIR if it is not selected"
+   local D="$T/downloads" jobs=() failed=0 v n name
+   mkdir -p "$T/bin" "$D"; cd "$D"
+   export MAMBA_ROOT_PREFIX="$T/mamba" CONDA_PKGS_DIRS="$T/mamba/pkgs"
+   ( if [ ! -x "$T/bin/micromamba" ]; then
+-      curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-arm64/latest -o mm.tar.bz2
++      curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/$mamba/latest -o mm.tar.bz2
+       tar -xjf mm.tar.bz2 -C "$T" bin/micromamba
+     fi
+     create() { "$T/bin/micromamba" create -y -q --no-rc --no-env -p "$1" -c conda-forge --override-channels "${@:2}"; }
+@@ -66,7 +76,7 @@
+     mkdir -p "$T/uefi-toolchain"; ln -sf "$T/uefi-llvm/bin/clang-23" "$T/uefi-toolchain/clang"
+     for n in llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do ln -sf "$T/uefi-llvm/bin/$n" "$T/uefi-toolchain/$n"; done ) & jobs+=($!)
+   ( if [ ! -x "$T/cargo/bin/rustup" ]; then
+-      v=https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init
++      v=https://static.rust-lang.org/rustup/dist/${arch}-apple-darwin/rustup-init
+       curl -fsSL --retry 3 $v -o rustup-init; curl -fsSL $v.sha256 -o rustup-init.sha256
+       [ "$(shasum -a 256 rustup-init | cut -d' ' -f1)" = "$(cut -d' ' -f1 rustup-init.sha256)" ]
+       chmod +x rustup-init; ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+@@ -78,7 +88,7 @@
+     fi ) & jobs+=($!)
+   ( if [ ! -x "$T/bin/ipsw" ]; then
+       v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/blacktop/ipsw/releases/latest | sed 's#.*/v##')
+-      name="ipsw_${v}_macOS_arm64.tar.gz"
++      name="ipsw_${v}_macOS_${host}.tar.gz"
+       curl -fsSL --retry 3 "https://github.com/blacktop/ipsw/releases/download/v$v/$name" -o "$name"
+       curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v$v/checksums.txt" -o ipsw-checksums.txt
+       grep " $name\$" ipsw-checksums.txt | shasum -a 256 -c -
+@@ -190,8 +200,7 @@
+     export LIUQIN_TURNIP_METAL="$PROJ/turnip-metal/work/TurnipMetal.bundle"; args+=(--kernel-arg gpu-turnip=1)
+   fi
+   for arg in "$@"; do args+=(--kernel-arg "$arg"); done
+-  bash "$DEVICE/scripts/build-status-app.sh" "$PROJ/status-app" > "$PROJ/status-app.log" 2>&1 || { tail -20 "$PROJ/status-app.log" >&2; die "MiPadTools did not build"; }
+-  export LIUQIN_STATUS_APP="$PROJ/status-app/build/MiPadTools.app"
++  [ -s "$PROJ/pack/release-addon.bin" ] || die "missing release addon"
+   # A build that stopped in the firmware leaves uefi-sheng's patches in this generated checkout, and the next one refuses them.
+   for arg in "$PROJ"/UniXNU/out/feeds/mu_basecore-*; do [ ! -e "$arg/.git" ] || git -C "$arg" checkout -q -- .; done
+   before=$(shasum -a 256 "$WORK/boot/boot.img" 2> /dev/null | cut -c1-64 || true)
+@@ -215,7 +224,9 @@
+ pack() {   # with an account of nobody's (admin, admin) and a placeholder for the device number, which the installer replaces
+   local version=${1:?a version, such as 0.1.0} P="$PROJ/pack" image="$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg"
+   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "three numbers with dots between them: $version"
+-  if [ "$(ram_gb)" = 12 ]; then [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
++  if [ "${LIUQIN_PHASE:-}" = kernel ]; then
++    [ "$(ram_gb)" = 8 ] || die "expected 8 GB"
++  elif [ "$(ram_gb)" = 12 ]; then [ ! -e "$P/$version" ] || die "pack/$version exists already; take another version"
+   else
+     [ -f "$P/$version/pack.json" ] || die "make pack $version for 12 GB first; the build for $(ram_gb) GB is added to it"
+     [ ! -e "$P/$version/memory-$(ram_gb)" ] || die "pack/$version has a build for $(ram_gb) GB already"
+@@ -242,7 +253,10 @@
+ system() {
+   export LIUQIN_RAM_GB="$(ram_gb)"
+   export UNIXNU_DEVICE="$(variant_device)"; umask 077
+-  cd "$DEVICE"; python3 scripts/build-userdata-macos.py --page-size 16k
++  cd "$DEVICE"
++  python3 scripts/prepare-macos-install.py --page-size 16k
++  python3 scripts/build-userdata-macos.py --page-size 16k
++  if [ "${LIUQIN_PACK_ONLY:-0}" = 1 ]; then return 0; fi
+   mkdir -p "$OUT"; chmod 700 "$OUT"
+   python3 "$PROJ/UniXNU/scripts/make-android-sparse.py" "$WORK/userdata/userdata-root.img" "$OUT/userdata-root.simg"
+   echo "ready: $OUT/userdata-root.simg"
+--- a/scripts/check-liuqin.py
++++ b/scripts/check-liuqin.py
+@@ -102,7 +102,7 @@
+     layouts = {
+         '12': dict(high_end=0xA80000000, high_main=0x8E8000000, userdata=241556238336,
+                    touch_fw='touch-fw=0', panel='CSOT'),
+-        '8': dict(high_end=0x980000000, high_main=0x840000000, userdata=113596411904,
++        '8': dict(high_end=0x980000000, high_main=0x840000000, userdata=241556238336,
+                   touch_fw='touch-fw=1', panel='Tianma'),
+     }
+     if ram_gb not in layouts:
+--- a/variants/8gb.toml
++++ b/variants/8gb.toml
+@@ -1,4 +1,4 @@
+-# Optional 8 GB + 128 GB Tianma variant for liuqin. The default board.toml is
++# Optional 8 GB + 256 GB Tianma variant for liuqin. The default board.toml is
+ # the 12 GB + 256 GB CSOT reference; scripts/liuqin_variant.py merges these
+ # values into a temporary device tree when LIUQIN_RAM_GB=8 (or --ram 8gb).
+ 
+@@ -6,16 +6,16 @@
+ "touch_fw" = 1
+ 
+ ["board"]
+-"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 8GB/128GB)"
++"description" = "Xiaomi Pad 6 Pro (liuqin, SM8475, 8GB/256GB)"
+ 
+ ["userdata"]
+-"last_lba" = 30491642
++"last_lba" = 61731834
+ 
+ ["firmware"."defines"]
+ "LIUQIN_RAM_GB" = "8"
+ 
+ ["payload"."runtime"]
+-"data_gib" = 80
++"data_gib" = 200
+ 
+ ["payload"."adt"]
+ "owned_memory_size" = "0x100000000"
+--- a/package/TouchProbe.cpp
++++ b/package/TouchProbe.cpp
+@@ -1088,8 +1088,11 @@
+         const auto setTouchIrqEnabled = [&](bool enabled) {
+             if (!gTouchPin) return;
+             uint32_t cfg = gTouchPin[0x8 / 4];
+-            if (enabled) cfg |= 1u;
+-            else cfg &= ~1u;
++            if (enabled) {
++                // Restore the same TLMM route and rising edge as armTouchIrq after sleep.
++                cfg &= ~((7u << 5) | (3u << 2) | (1u << 1) | 1u);
++                cfg |= (3u << 5) | (1u << 2) | (1u << 1) | (1u << 4) | 1u;
++            } else cfg &= ~1u;
+             gTouchPin[0xc / 4] = 0;
+             gTouchPin[0x8 / 4] = cfg;
+             __asm__ volatile("dsb sy" ::: "memory");
+@@ -1133,7 +1136,7 @@
+                 } else {
+                     rc = nvt_download_firmware(&s->chip, &fw);
+                 }
+-                if (!rc) break;
++                if (!rc || displayAsleep()) break;
+                 IOLog("liuqin touch: reload via %s failed: %d\n", identify ? "identify" : "bootloader", rc);
+                 uint64_t ns = 0;
+                 absolutetime_to_nanoseconds(touchTicks() - from, &ns);
+@@ -1141,7 +1144,7 @@
+                 IOSleep(tries < 20 ? 200 : 500);
+             }
+             gSpiWait.armed = sleeps;
+-            if (!rc && penWanted) enablePen(*s);
++            if (!rc && penWanted && !displayAsleep()) enablePen(*s);
+             native_touch_wake_diag[why - 1] = native_touch_wake_diag[why - 1] + 1;
+             native_touch_wake_diag[5] = (uint32_t)rc;
+             native_touch_wake_diag[6] = (uint32_t)pkt[0] << 24 | (uint32_t)pkt[1] << 16 | (uint32_t)pkt[2] << 8 | pkt[3];
+@@ -1189,6 +1192,9 @@
+                     const nvt_contact none[1] = {};
+                     if (prevCount) publish(0, none);
+                     native_touch_contacts = prevCount = 0;
++                    if (prevPenRange) publishPen(0, 0, lastPenX, lastPenY, 0, 0, 0, 0);
++                    prevPenRange = false;
++                    lastPenFrameTicks = 0;
+                     reload = {};
+                     reloadRetryPending = false;
+                     reloadRetryStage = 0;
+@@ -1208,7 +1214,16 @@
+                     seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
+                     setTouchIrqEnabled(true);
+                 }
+-                const bool alive = firmwareAlive();
++                // A transient SPI miss during the panel ramp is not a failed MCU.
++                bool alive = firmwareAlive();
++                for (unsigned retry = 0; !alive && retry < 3 && !displayAsleep(); ++retry) {
++                    IOSleep(40);
++                    if (!displayAsleep()) alive = firmwareAlive();
++                }
++                if (displayAsleep()) continue;
++                if (alive && penWanted) {
++                    if (!enablePen(*s)) IOLog("liuqin pen: wake scan command not acknowledged\n");
++                }
+                 IOLog("liuqin touch: display awake, firmware %s\n", alive ? "alive" : "needs reload");
+                 if (!alive) {
+                     if (loadAgain(TouchReloadWake)) { reloadRetryPending = false; reloadRetryStage = 0; }
+@@ -1238,7 +1253,10 @@
+                 else thread_block(THREAD_CONTINUE_NULL);
+                 seen = gTouchIrqEvents;
+                 if (reloadRetryPending && touchTicks() >= reloadRetryAt) continue;
+-                if (seen == beforeWait && prevCount == 0 && !reloadRetryPending) continue;   // health tick only
++                if (displayAsleep()) continue;
++                // Do not lose the pen lift timeout or a pending high line with a missed edge.
++                if (seen == beforeWait && prevCount == 0 && !prevPenRange &&
++                    !reloadRetryPending && !(rd32(s->tlmmIrq.va, 4) & 1u)) continue;
+             }
+             native_touch_cost[0] = native_touch_cost[0] + 1;
+             native_touch_loop_step = 1;
+--- a/package/ShengBattery.cpp
++++ b/package/ShengBattery.cpp
+@@ -758,7 +758,15 @@
+         }
+         if (__atomic_exchange_n(&gPanAgain, 0u, __ATOMIC_ACQ_REL) && self->wasUp) self->askForDisplays();
+         const int asleep = __atomic_load_n(&gAsleep, __ATOMIC_ACQUIRE);
+-        if (self->wasUp && asleep != self->auth.asleep) self->handle(BmAnswer);   // takes it over, and the permission with it
++        if (self->wasUp && asleep != self->auth.asleep) {
++            // Refresh the cable and gauge properties on wake. Leave the PD contract,
++            // thermal checks, current limits and sleep inhibit to the existing policy.
++            if (!asleep) {
++                sheng_battmgr_refresh(&self->bm, 1);
++                self->lastRefreshMs = chargeNowMs();
++            }
++            self->handle(BmAnswer);
++        }
+         if (__atomic_exchange_n(&gWatched, 0, __ATOMIC_ACQ_REL) && self->wasUp && chargeNowMs() - self->lastRefreshMs >= kWatchMs) {
+             self->lastRefreshMs = chargeNowMs();
+             sheng_battmgr_refresh(&self->bm, 0);

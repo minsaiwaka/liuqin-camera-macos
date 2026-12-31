@@ -1,18 +1,18 @@
-name: Liuqin 0.3.0 Tianma kernel
+name: Liuqin 0.4.10 Tianma kernel
 on:
   workflow_dispatch:
     inputs:
       component:
         description: Component
         type: choice
-        options: [kernel, firmware, xcode]
+        options: [kernel]
         default: kernel
 permissions:
   contents: read
 concurrency: liuqin-camera-usb-kernel-${{ github.sha }}
 jobs:
   pack:
-    if: (inputs.component == 'kernel' || inputs.component == 'xcode') && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/integrate-liuqin-030'
+    if: inputs.component == 'kernel' && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/fix-liuqin-0410-union'
     runs-on: macos-26-intel
     timeout-minutes: 150
     env:
@@ -27,8 +27,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: fangjiejiee/xiaomi-pad-6pro-2-macos
-          ref: 246ff2e217f07de25142be9f5ec5ab3659e93a6d
+          repository: Dimerry/UniXNU-liuqin
+          ref: 77694781a2f7b87db9af891205a2490045f9b347
           path: device
           persist-credentials: false
       - name: Select the 8 GB Tianma target
@@ -36,19 +36,21 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           cd device
-          git apply --check ../overlay/tianma-030.patch ../overlay/driver-src/usb.patch
-          git apply ../overlay/tianma-030.patch ../overlay/driver-src/usb.patch
+          git apply --check ../overlay/liuqin-0410.patch
+          git apply ../overlay/liuqin-0410.patch
           grep -q '"touch_fw" = 1' variants/8gb.toml
           grep -q '"last_lba" = 61731834' variants/8gb.toml
           grep -q '"data_gib" = 200' variants/8gb.toml
-          test -s package/LiuqinPen.h
+          test -s package/TouchProbe.cpp
+          test -s package/ShengVirtualUvc.cpp
+          cp ../overlay/liuqin-root-system-bulk.patch patches/xnu-12377/
+          printf '\nliuqin-root-system-bulk.patch\n' >> patches/xnu-12377/series
           df -h .
           if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
             echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
           xcodebuild -version
-          sudo -n true
           cd ..
           /usr/bin/shasum -a 256 -c <<< "f4af1cc44f9d4b814b2ca92190436bed51e244c90625d03cb9f903f002923d9a  overlay/recipient.pem"
       - name: Install project toolchain
@@ -57,20 +59,17 @@ jobs:
         run: |
           bash device/scripts/build-mac.sh sources
           set -euo pipefail
-          curl --fail --location --silent --show-error --retry 4 https://raw.githubusercontent.com/UniXNU/UniXNU-sheng/d08f67e108e3a123ad42b42c308fbc417da20951/scripts/usb-uvc-26C5035r.json -o "$RUNNER_TEMP/uvc.json"
-          tools/env/bin/python3 -B overlay/camera030/attach.py device "$RUNNER_TEMP/uvc.json"
           tools/env/bin/python3 device/scripts/check-low-memory.py
-          tools/env/bin/python3 UniXNU/scripts/porting-record.py check --device device
           df -h .
       - name: Verify shared graphics and Data templates
         run: |
           set -euo pipefail
-          curl --fail --location --silent --show-error --retry 3 https://github.com/fangjiejiee/xiaomi-pad-6pro-2-macos/releases/download/0.3.0/installer.img -o "$RUNNER_TEMP/release.img"
+          curl --fail --location --silent --show-error --retry 3 https://github.com/Dimerry/UniXNU-liuqin/releases/download/0.4.10/installer.img -o "$RUNNER_TEMP/release.img"
           export PATH="$PWD/tools/env/bin:$PATH"
           bundle=turnip-metal/work/TurnipMetal.bundle
-          python3 overlay/graphics030.py device "$RUNNER_TEMP/release.img" "$RUNNER_TEMP/kernel" "$bundle"
-          python3 overlay/inputs030.py configure device
-          python3 overlay/checkpoint030.py configure
+          python3 overlay/graphics0410.py device "$RUNNER_TEMP/release.img" "$RUNNER_TEMP/kernel" "$bundle"
+          python3 overlay/inputs0410.py configure device
+          python3 overlay/checkpoint0410.py configure
           bash -n device/scripts/build-mac.sh
           openssl cms -encrypt -binary -aes-256-gcm -outform DER -in overlay/LICENSE -out "$RUNNER_TEMP/check.cms" -recip overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
           codesign --verify --strict "$bundle"
@@ -122,12 +121,13 @@ jobs:
         run: |
           LIUQIN_STAGE=App LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
           df -h .
-      - name: Compile XNU and prelink Tianma with both UVC cameras
+      - name: Build XNU with the union root, touch and power updates
         if: inputs.component == 'kernel'
         run: |
           set -euo pipefail
-          LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.3.0
-          PATH="$PWD/tools/env/bin:$PATH" tools/env/bin/python3 overlay/checkpoint030.py save
+          LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.4.10
+          grep -q 'liuqin_root_transition' "$PAD_WORK/tree/.cache/xnu-work/bsd/vfs/vfs_attrlist.c"
+          PATH="$PWD/tools/env/bin:$PATH" tools/env/bin/python3 overlay/checkpoint0410.py save
       - name: Encrypt the verified kernel delta and manifest
         if: inputs.component == 'kernel'
         run: |
@@ -142,122 +142,6 @@ jobs:
         with:
           name: kernel-cms
           path: ${{ runner.temp }}/kernel.cms
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - name: Export verified OS, SystemOS and App records for local Xcode relinking
-        if: inputs.component == 'xcode'
-        run: |
-          set -euo pipefail
-          files=()
-          for volume in OS SystemOS App; do
-            for file in manifest.header.bin trusted-key.bin verification.json; do
-              path="$volume/$file"
-              test -s "$PAD_WORK/policies/$path"
-              test ! -L "$PAD_WORK/policies/$path"
-              test "$(stat -f%z "$PAD_WORK/policies/$path")" -lt 8192
-              files+=("$path")
-            done
-          done
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/policies.tar" -C "$PAD_WORK/policies" "${files[@]}"
-          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/policies.tar" -out "$RUNNER_TEMP/policies.cms" -recip overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
-          test -s "$RUNNER_TEMP/policies.cms"
-      - name: Return encrypted Xcode records
-        if: inputs.component == 'xcode'
-        uses: actions/upload-artifact@v4
-        with:
-          name: xcode-records-cms
-          path: ${{ runner.temp }}/policies.cms
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-  firmware:
-    if: inputs.component == 'firmware' && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/integrate-liuqin-030'
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    env:
-      LIUQIN_RAM_GB: "8"
-      PAD_WORK: UniXNU/out/liuqin/macos-27.3-26C5035r/liuqin_macos
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      PYTHONUNBUFFERED: "1"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: overlay
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: fangjiejiee/xiaomi-pad-6pro-2-macos
-          ref: 246ff2e217f07de25142be9f5ec5ab3659e93a6d
-          path: device
-          persist-credentials: false
-      - name: Select the 8 GB Tianma target
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = x86_64
-          cd device
-          git apply --check ../overlay/tianma-030.patch ../overlay/driver-src/usb.patch ../overlay/memory030.patch
-          git apply ../overlay/tianma-030.patch ../overlay/driver-src/usb.patch ../overlay/memory030.patch
-          grep -q '"touch_fw" = 1' variants/8gb.toml
-          grep -q '"last_lba" = 61731834' variants/8gb.toml
-          grep -q '"data_gib" = 200' variants/8gb.toml
-          test -s package/LiuqinPen.h
-          df -h .
-          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
-            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
-            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          fi
-          xcodebuild -version
-          sudo -n true
-          cd ..
-          /usr/bin/shasum -a 256 -c <<< "f4af1cc44f9d4b814b2ca92190436bed51e244c90625d03cb9f903f002923d9a  overlay/recipient.pem"
-      - name: Install project toolchain
-        run: bash device/scripts/build-mac.sh tools
-      - name: Prepare pinned UniXNU and UEFI
-        run: |
-          bash device/scripts/build-mac.sh sources
-          tools/env/bin/python3 device/scripts/check-low-memory.py
-          tools/env/bin/python3 UniXNU/scripts/porting-record.py check --device device
-          df -h .
-      - name: Build Tianma UEFI with validated memory ranges
-        run: |
-          set -euo pipefail
-          export UNIXNU_UEFI="$PWD/uefi-sheng" UNIXNU_DEVICE="$(tools/env/bin/python3 device/scripts/liuqin_variant.py --ram 8 --prepare "$PWD/device/build/liuqin-device-8gb")"
-          export CLANG_BIN="$PWD/tools/uefi-toolchain/" UNIXNU_PAGE_SIZE=16384 UNIXNU_GPU_BACKEND=m2v
-          export PATH="$PWD/tools/bin:$PWD/tools/env/bin:$PWD/tools/mtools/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-          export PYTHONDONTWRITEBYTECODE=1 JOBS=8 LIUQIN_RAM_GB=8 UNIXNU_ROOT="$PWD/UniXNU"
-          for component in 'adrenometal AdrenoMetal' 'gopframebuffer GopFramebuffer' 'applekeystorestate AppleKeyStoreState' 'darwinboot DarwinBoot'; do
-            list=${component% *}
-            dir=${component#* }
-            for patch in "$PWD/device/patches/$list/"*.patch; do
-              [ -f "$patch" ] || continue
-              if git -C "UniXNU/drivers/$dir" apply --reverse --check "$patch" 2>/dev/null; then continue; fi
-              git -C "UniXNU/drivers/$dir" apply "$patch"
-            done
-          done
-          mkdir -p out
-          test -s "$UNIXNU_DEVICE/board.toml"
-          python3 device/scripts/prepare-uefi-overlay.py
-          cmp device/firmware/Resources/Configs/liuqin.toml uefi-sheng/Resources/Configs/liuqin.toml
-          python3 device/scripts/build-liuqin-dtb.py
-          python3 device/scripts/check-liuqin.py
-          (cd UniXNU && ./unixnu build package firmware -D "$UNIXNU_DEVICE" --os macos-27 --target DEBUG -j 8)
-          fd=uefi-sheng/Build/liuqinPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
-          test "$(stat -f%z "$fd")" = 3145728
-          cmp device/variants/8gb/MemoryMapLib.c uefi-sheng/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c
-          cp "$fd" out/tianma.fd
-          cp device/variants/8gb/MemoryMapLib.c out/
-          cp "$UNIXNU_DEVICE/board.toml" out/
-          cd out
-          shasum -a 256 tianma.fd MemoryMapLib.c board.toml > sha256.txt
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/firmware.tar" tianma.fd MemoryMapLib.c board.toml sha256.txt
-          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/firmware.tar" -out "$RUNNER_TEMP/firmware.cms" -recip ../overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
-          test -s "$RUNNER_TEMP/firmware.cms"
-      - name: Return encrypted firmware
-        uses: actions/upload-artifact@v4
-        with:
-          name: firmware-cms
-          path: ${{ runner.temp }}/firmware.cms
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
