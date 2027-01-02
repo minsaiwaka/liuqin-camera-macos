@@ -1,4 +1,4 @@
-name: Liuqin 0.4.10 Tianma kernel
+name: Liuqin 0.5.28 Tianma kernel
 on:
   workflow_dispatch:
     inputs:
@@ -12,7 +12,7 @@ permissions:
 concurrency: liuqin-camera-usb-kernel-${{ github.sha }}
 jobs:
   pack:
-    if: inputs.component == 'kernel' && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/fix-liuqin-0410-aks-retry'
+    if: inputs.component == 'kernel' && github.repository == 'minsaiwaka/liuqin-camera-macos' && github.event.repository.private == false && github.ref == 'refs/heads/integrate-liuqin-0528'
     runs-on: macos-26-intel
     timeout-minutes: 150
     env:
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Dimerry/UniXNU-liuqin
-          ref: 77694781a2f7b87db9af891205a2490045f9b347
+          ref: 6d05490c1859c9ae808acea2100c1ebd63437753
           path: device
           persist-credentials: false
       - name: Select the 8 GB Tianma target
@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           cd device
-          git apply --check ../overlay/liuqin-0410.patch
-          git apply ../overlay/liuqin-0410.patch
+          git apply --check ../overlay/liuqin-0528.patch
+          git apply ../overlay/liuqin-0528.patch
           grep -q '"touch_fw" = 1' variants/8gb.toml
           grep -q '"last_lba" = 61731834' variants/8gb.toml
           grep -q '"data_gib" = 200' variants/8gb.toml
@@ -59,17 +59,23 @@ jobs:
         run: |
           bash device/scripts/build-mac.sh sources
           set -euo pipefail
+          test "$(git -C UniXNU rev-parse HEAD)" = 733ec93c4b6e41e9b08eef71c7062a9f4758418f
+          group=profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
+          /usr/bin/shasum -a 256 -c <<< "a17a516851c9c3d910cda725f95124a96ad49ed20ba4ea4dfa2771fd03114425  UniXNU/$group"
+          curl -fsSL --retry 4 "https://raw.githubusercontent.com/UniXNU/UniXNU/44ed3bf26dbbb74b9711cd4b975dabee67ca78bf/$group" -o "$RUNNER_TEMP/volume.patch"
+          /usr/bin/shasum -a 256 -c <<< "8e0cbeb1a9d993c7a0f57964fb81d3bb1efc15d78476197b02b747c1515fdc31  $RUNNER_TEMP/volume.patch"
+          cp "$RUNNER_TEMP/volume.patch" "UniXNU/$group"
           tools/env/bin/python3 device/scripts/check-low-memory.py
           df -h .
       - name: Verify shared graphics and Data templates
         run: |
           set -euo pipefail
-          curl --fail --location --silent --show-error --retry 3 https://github.com/Dimerry/UniXNU-liuqin/releases/download/0.4.10/installer.img -o "$RUNNER_TEMP/release.img"
+          curl --fail --location --silent --show-error --retry 3 https://github.com/Dimerry/UniXNU-liuqin/releases/download/0.5.28/installer.img -o "$RUNNER_TEMP/release.img"
           export PATH="$PWD/tools/env/bin:$PATH"
           bundle=turnip-metal/work/TurnipMetal.bundle
-          python3 overlay/graphics0410.py device "$RUNNER_TEMP/release.img" "$RUNNER_TEMP/kernel" "$bundle"
-          python3 overlay/inputs0410.py configure device
-          python3 overlay/checkpoint0410.py configure
+          python3 overlay/graphics0528.py device "$RUNNER_TEMP/release.img" "$RUNNER_TEMP/kernel" "$bundle"
+          python3 overlay/inputs0528.py configure device
+          python3 overlay/checkpoint0528.py configure
           bash -n device/scripts/build-mac.sh
           openssl cms -encrypt -binary -aes-256-gcm -outform DER -in overlay/LICENSE -out "$RUNNER_TEMP/check.cms" -recip overlay/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
           codesign --verify --strict "$bundle"
@@ -121,14 +127,17 @@ jobs:
         run: |
           LIUQIN_STAGE=App LIUQIN_PACK_ONLY=1 bash device/scripts/build-mac.sh system
           df -h .
-      - name: Build XNU with validated account token retries
+      - name: Build XNU with root directory and APFS volume group fixes
         if: inputs.component == 'kernel'
         run: |
           set -euo pipefail
-          LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.4.10
+          LIUQIN_PHASE=kernel bash device/scripts/build-mac.sh pack 0.5.28
           grep -q 'liuqin_root_transition' "$PAD_WORK/tree/.cache/xnu-work/bsd/vfs/vfs_attrlist.c"
-          /usr/bin/shasum -a 256 -c <<< "c5e734b9501c8a6b93e2d1f052148eba4597adeb54719239d3b2381a72c3a800  UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreSecureToken.h"
-          PATH="$PWD/tools/env/bin:$PATH" tools/env/bin/python3 overlay/checkpoint0410.py save
+          grep -q 'native_rosv_volgroup_excluded_proc' "$PAD_WORK/tree/.cache/xnu-work/iokit/Kernel/IOUserClient.cpp"
+          init="$PAD_WORK/tree/.cache/xnu-work/iokit/bsddev/IOKitBSDInit.cpp"
+          test -s "$init"
+          if grep -qF 'data_vol->attachToParent(' "$init"; then exit 1; fi
+          PATH="$PWD/tools/env/bin:$PATH" tools/env/bin/python3 overlay/checkpoint0528.py save
       - name: Encrypt the verified kernel delta and manifest
         if: inputs.component == 'kernel'
         run: |
